@@ -1,0 +1,63 @@
+window.nixfile-window {
+  background-color: alpha(@nf_bg, 0.88);
+  color: @nf_text;
+  font-family: "Cantarell", "Noto Sans", sans-serif;
+}
+
+headerbar.nixfile-header {
+  background-color: alpha(@nf_surface, 0.92);
+  border-bottom: 1px solid alpha(@nf_border, 0.55);
+  box-shadow: none;
+  min-height: 40px;
+}
+
+.nixfile-badge {
+  background-color: alpha(@nf_primary, 0.18);
+  color: @nf_primary;
+  border: 1px solid alpha(@nf_primary, 0.45);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.nixfile-sidebar {
+  background-color: alpha(@nf_surface, 0.72);
+  border-right: 1px solid alpha(@nf_border, 0.45);
+  padding: 10px 8px;
+}
+
+.nixfile-place-btn {
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  padding: 6px 10px;
+  color: @nf_text;
+}
+
+.nixfile-place-btn:hover {
+  background-color: alpha(@nf_surface_alt, 0.85);
+}
+
+.nixfile-content {
+  padding: 16px 20px;
+}
+
+.nixfile-path {
+  font-family: "JetBrainsMono Nerd Font", monospace;
+  font-size: 12px;
+  color: @nf_muted;
+}
+
+.nixfile-picker-bar {
+  background-color: alpha(@nf_surface, 0.94);
+  border-top: 1px solid alpha(@nf_border, 0.55);
+  padding: 10px 14px;
+}
+
+button.suggested-action {
+  background-color: @nf_primary;
+  color: @nf_on_primary;
+  border-radius: 8px;
+  font-weight: 600;
+}
