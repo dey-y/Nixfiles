@@ -449,6 +449,9 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
         .default_height(720)
         .build();
     window.add_css_class("nixfile-window");
+    if initial_palette.mode.eq_ignore_ascii_case("light") {
+        window.add_css_class("nixfile-light");
+    }
     window.set_titlebar(Some(&header));
 
     let controller_slot: Rc<RefCell<Option<Rc<WindowController>>>> = Rc::new(RefCell::new(None));
@@ -602,6 +605,7 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
 
     let pane_paned = Paned::new(Orientation::Horizontal);
     pane_paned.add_css_class("nixfile-split-paned");
+    pane_paned.set_overflow(gtk4::Overflow::Hidden);
     pane_paned.set_hexpand(true);
     pane_paned.set_vexpand(true);
     pane_paned.set_wide_handle(false);
@@ -612,6 +616,7 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     pane_paned.set_start_child(Some(&primary_pane.root));
 
     let center_column = GtkBox::new(Orientation::Vertical, 0);
+    center_column.set_overflow(gtk4::Overflow::Hidden);
     center_column.set_hexpand(true);
     center_column.set_vexpand(true);
     center_column.append(&pane_paned);

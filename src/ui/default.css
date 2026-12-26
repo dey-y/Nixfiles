@@ -6,7 +6,44 @@ window.nixfile-window {
 }
 
 window.nixfile-window.nixfile-light {
-  background-color: alpha(mix(@nf_bg, white, 0.45), 0.65);
+  background-color: alpha(mix(@nf_bg, white, 0.82), 0.54);
+}
+
+window.nixfile-window.nixfile-light headerbar.nixfile-header {
+  background-color: alpha(mix(@nf_surface, white, 0.90), 0.80);
+  border-bottom: 1px solid alpha(@nf_text, 0.08);
+}
+
+window.nixfile-window.nixfile-light .nixfile-sidebar-scroll,
+window.nixfile-window.nixfile-light .nixfile-action-bar,
+window.nixfile-window.nixfile-light .nixfile-status-bar {
+  background-color: alpha(mix(@nf_surface, white, 0.90), 0.80);
+  border: none;
+}
+
+window.nixfile-window.nixfile-light .nixfile-preview-panel {
+  background-color: alpha(mix(@nf_surface, white, 0.90), 0.78);
+}
+
+window.nixfile-window.nixfile-light .nixfile-split-paned {
+  box-shadow: 0 0 0 32px alpha(mix(@nf_surface, white, 0.90), 0.80), inset 0 0 0 1px alpha(@nf_text, 0.14);
+}
+
+window.nixfile-window.nixfile-light .nixfile-terminal-panel,
+window.nixfile-window.nixfile-light .nixfile-preview-panel,
+window.nixfile-window.nixfile-light .nixfile-viewer-backdrop {
+  box-shadow: inset 0 0 0 1px alpha(@nf_text, 0.14);
+}
+
+window.nixfile-window.nixfile-light .nixfile-path-pill,
+window.nixfile-window.nixfile-light .nixfile-segmented,
+window.nixfile-window.nixfile-light .nixfile-entry {
+  background-color: alpha(@nf_surface_alt, 0.72);
+  border-color: alpha(@nf_text, 0.12);
+}
+
+window.nixfile-window.nixfile-light .nixfile-tool-btn:disabled {
+  opacity: 0.45;
 }
 
 /* GTK theme gradients can hide the live Caelestia background colors. */
@@ -514,13 +551,19 @@ listview.nixfile-list > row:selected {
   color: #f38ba8;
 }
 
-.nixfile-pane,
+.nixfile-split-paned {
+  border-radius: 16px;
+  margin: 0 8px 0 0;
+  /* Outer spread fills the corner cutouts with the surrounding chrome color. */
+  box-shadow: 0 0 0 32px alpha(@nf_surface, 0.20), inset 0 0 0 1px alpha(@nf_text, 0.22);
+}
+
 .nixfile-terminal-panel,
 .nixfile-preview-panel,
 .nixfile-viewer-backdrop {
   border-radius: 16px;
   /* The foreground contrasts with the panel in both Caelestia modes. */
-  box-shadow: inset 0 0 0 1px alpha(@nf_text, 0.32);
+  box-shadow: inset 0 0 0 1px alpha(@nf_text, 0.22);
 }
 
 /* Right / Bottom Adaptive Inspector / Preview Panel */
