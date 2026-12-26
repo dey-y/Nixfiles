@@ -101,6 +101,10 @@ impl MediaManager {
         self.outline_cache.borrow_mut().clear();
     }
 
+    pub fn clear_image_cache(&self) {
+        self.image_cache.borrow_mut().clear();
+    }
+
     pub fn outline_icon(&self, kind: OutlineIconKind, pixel_size: i32) -> Option<gdk::Texture> {
         let render_px = ((pixel_size.max(16) as u32) * 2).clamp(32, 256);
         let cache_key = (kind, render_px);

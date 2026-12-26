@@ -7,6 +7,7 @@ user_home="${HOME:?HOME no está definido}"
 bin_dir="$user_home/.local/bin"
 lib_dir="$user_home/.local/lib/nixfile"
 applications_dir="$user_home/.local/share/applications"
+icons_base_dir="$user_home/.local/share/icons/hicolor"
 
 if command -v nix >/dev/null 2>&1; then
     nix develop "$repo_dir" -c cargo build --release
@@ -82,9 +83,32 @@ sed "s|^Exec=nixfile|Exec=$bin_dir/nixfile|" "$repo_dir/nixfile.desktop" > "$des
 chmod 0644 "$desktop_tmp"
 mv -f -- "$desktop_tmp" "$applications_dir/nixfile.desktop"
 
+rm -f -- "$icons_base_dir/scalable/apps/nixfile.svg"
+for icon_spec in \
+    "512x512:$repo_dir/assets/icon.png" \
+    "256x256:$repo_dir/assets/icons/256x256.png" \
+    "128x128:$repo_dir/assets/icons/128x128.png" \
+    "32x32:$repo_dir/assets/icons/32x32.png"
+do
+    icon_size="${icon_spec%%:*}"
+    icon_src="${icon_spec#*:}"
+    if [[ -f "$icon_src" ]]; then
+        icon_dir="$icons_base_dir/$icon_size/apps"
+        mkdir -p -- "$icon_dir"
+        icon_tmp="$icon_dir/.nixfile.png.$$.tmp"
+        cp -- "$icon_src" "$icon_tmp"
+        chmod 0644 "$icon_tmp"
+        mv -f -- "$icon_tmp" "$icon_dir/nixfile.png"
+    fi
+done
+
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$icons_base_dir" >/dev/null 2>&1 || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$applications_dir" >/dev/null 2>&1 || true
 fi
 
 echo "Nixfile instalado en $bin_dir/nixfile"
 echo "Entrada desktop instalada en $applications_dir/nixfile.desktop"
+echo "Iconos instalados en $icons_base_dir/*/apps/nixfile.png"

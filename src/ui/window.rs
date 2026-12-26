@@ -179,9 +179,14 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     up_btn.set_tooltip_text(Some("Subir carpeta (Alt+↑)"));
     up_btn.add_css_class("nixfile-icon-btn");
 
+    let refresh_btn = Button::from_icon_name("view-refresh-symbolic");
+    refresh_btn.set_tooltip_text(Some("Recargar carpeta (Ctrl+R)"));
+    refresh_btn.add_css_class("nixfile-icon-btn");
+
     nav_box.append(&back_btn);
     nav_box.append(&forward_btn);
     nav_box.append(&up_btn);
+    nav_box.append(&refresh_btn);
     header.pack_start(&nav_box);
 
     let breadcrumbs_box = GtkBox::new(Orientation::Horizontal, 2);
@@ -675,6 +680,7 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
 
     wire_header_and_bars(
         &controller,
+        &refresh_btn,
         &edit_path_btn,
         &new_folder_btn,
         &terminal_btn,
@@ -737,6 +743,7 @@ fn make_toolbar_btn(icon_name: &str, label: &str, tooltip: &str) -> Button {
 
 fn wire_header_and_bars(
     ctrl: &Rc<WindowController>,
+    refresh_btn: &Button,
     edit_path_btn: &Button,
     new_folder_btn: &Button,
     terminal_btn: &Button,
@@ -751,6 +758,9 @@ fn wire_header_and_bars(
 
     let c = ctrl.clone();
     ctrl.up_btn.connect_clicked(move |_| c.go_up());
+
+    let c = ctrl.clone();
+    refresh_btn.connect_clicked(move |_| c.dispatch_action(FileAction::Refresh));
 
     let c = ctrl.clone();
     edit_path_btn.connect_clicked(move |_| c.open_path_entry());
@@ -1683,8 +1693,16 @@ impl WindowController {
                 self.sync_preview_dock();
             }
             FileAction::Refresh => {
+                self.media.clear_image_cache();
                 self.sidebar.refresh();
-                self.reload_current_dir();
+                let active_global_search = self.search_scope.get() != SearchScope::CurrentDir
+                    && !self.filter_query.borrow().trim().is_empty();
+                if active_global_search {
+                    self.trigger_search_or_filter();
+                } else {
+                    self.reload_current_dir();
+                    self.set_status_message("Carpeta actualizada", false);
+                }
             }
         }
     }

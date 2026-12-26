@@ -122,7 +122,8 @@ impl SidebarView {
         attach_sidebar_pin_drop(&pin_hint, self.on_pin.clone());
         self.container.append(&pin_hint);
 
-        if let Some(current) = self.active_path.borrow().clone() {
+        let active = self.active_path.borrow().clone();
+        if let Some(current) = active {
             self.set_active_path(&current);
         }
     }

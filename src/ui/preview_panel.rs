@@ -352,7 +352,8 @@ impl PreviewPanel {
         let panel_img = panel.clone();
         let open_img = on_open_large.clone();
         click.connect_released(move |_, _, _, _| {
-            if let Some(entry) = panel_img.current_entry.borrow().clone() {
+            let entry = panel_img.current_entry.borrow().clone();
+            if let Some(entry) = entry {
                 open_img(entry);
             }
         });

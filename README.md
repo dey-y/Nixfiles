@@ -1,6 +1,12 @@
-# Nixfile
+<p align="center">
+  <img src="assets/nixfile-banner.png" alt="Nixfile" width="100%" />
+</p>
 
-Gestor de archivos y selector del sistema **2-en-1** escrito en **Rust + GTK4 + CSS**, diseñado para **NixOS + Hyprland + Caelestia**.
+<h1 align="center">Nixfile</h1>
+
+<p align="center">
+  <strong>Gestor de archivos y selector del sistema 2-en-1 escrito en Rust + GTK4 + CSS, diseñado para NixOS + Hyprland + Caelestia.</strong>
+</p>
 
 > **Nota sobre el desarrollo:** Este proyecto fue **desarrollado íntegramente con inteligencia artificial**, dirigido, probado e iterado por mí en vivo mediante agentes de IA (`agy` y `codex` coordinados en [Relay](https://github.com/dey-y/Relay)).
 
@@ -71,6 +77,7 @@ src/
 | `F4` | Abrir / cerrar terminal embebida |
 | `Espacio` | Visor integrado (imágenes) o alternar Inspector |
 | `Ctrl+rueda` | Cambiar tamaño de cuadrícula (`S` / `M` / `L`) |
+| `Ctrl+R` / `F5` | Recargar carpeta, miniaturas y barra lateral |
 | `Alt+←` / `Alt+→` / `Alt+↑` | Atrás / Adelante / Subir carpeta |
 | `F2` / `Supr` / `Ctrl+Shift+N` | Renombrar / Papelera / Nueva carpeta |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copiar / Cortar / Pegar (`text/uri-list`) |
