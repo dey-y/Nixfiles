@@ -4,11 +4,10 @@ use crate::core::fs_ops::{
     FileEntry, FsRequest, FsResponse, FsWorker, SortField, SortOrder, TransferMode, filter_entries,
     parse_uri_list, paths_to_uri_list, sort_entries, write_picker_output,
 };
-use crate::core::icons::icon_theme_for_mode;
 use crate::core::places::{MountWatcher, Place, PlaceKind, pin_folder, unpin_folder};
 use crate::core::preview::{PreviewRequest, PreviewResponse, PreviewWorker, is_image_path};
 use crate::core::tabs::{PaneId, WorkspaceTabs, tab_title_for_path};
-use crate::core::theme::{ThemeWatcher, load_combined_css, load_palette};
+use crate::core::theme::{ThemePalette, ThemeWatcher, build_css};
 use crate::core::undo::UndoStack;
 use crate::ui::batch_rename_dialog::BatchRenameDialog;
 use crate::ui::command_palette::{CommandPalette, PaletteEntry};
@@ -142,7 +141,7 @@ struct WindowController {
 
 fn install_css() -> CssProvider {
     let provider = CssProvider::new();
-    let css = load_combined_css(DEFAULT_CSS);
+    let css = build_css(DEFAULT_CSS, &ThemePalette::default(), None);
     provider.load_from_string(&css);
 
     if let Some(display) = gdk::Display::default() {
@@ -155,39 +154,9 @@ fn install_css() -> CssProvider {
     provider
 }
 
-fn apply_icon_theme(mode: &str) {
-    let Some(display) = gdk::Display::default() else {
-        return;
-    };
-    let search_paths = gtk4::IconTheme::for_display(&display).search_path();
-    let has_theme = |name: &str| search_paths.iter().any(|dir| dir.join(name).is_dir());
-
-    let preferred = icon_theme_for_mode(mode);
-    let fallback = if mode.eq_ignore_ascii_case("dark") {
-        "Papirus-Dark"
-    } else {
-        "Papirus-Light"
-    };
-
-    let chosen = if has_theme(preferred) {
-        preferred
-    } else if has_theme("WhiteSur") {
-        "WhiteSur"
-    } else if has_theme(fallback) {
-        fallback
-    } else {
-        preferred
-    };
-
-    if let Some(settings) = gtk4::Settings::default() {
-        settings.set_gtk_icon_theme_name(Some(chosen));
-    }
-}
-
 pub fn build_window(app: &Application, config: &LaunchConfig) {
     let css_provider = install_css();
-    let initial_palette = load_palette();
-    apply_icon_theme(&initial_palette.mode);
+    let initial_palette = ThemePalette::default();
 
     let window_id = NEXT_WINDOW_ID.fetch_add(1, AtomicOrdering::Relaxed);
     let wake_scheduled = Arc::new(AtomicBool::new(false));
@@ -195,7 +164,7 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         if !wake_flag.swap(true, AtomicOrdering::AcqRel) {
             let wake_reset = wake_flag.clone();
-            glib::MainContext::default().invoke(move || {
+            glib::idle_add_once(move || {
                 wake_reset.store(false, AtomicOrdering::Release);
                 WAKE_HANDLERS.with(|handlers| {
                     let handler = handlers.borrow().get(&window_id).cloned();
@@ -207,7 +176,10 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
         }
     });
 
-    let theme_watcher = ThemeWatcher::spawn_with_notifier(DEFAULT_CSS, wake.clone());
+    let icon_dirs = gdk::Display::default()
+        .map(|d| gtk4::IconTheme::for_display(&d).search_path())
+        .unwrap_or_default();
+    let theme_watcher = ThemeWatcher::spawn_with_notifier(DEFAULT_CSS, icon_dirs, wake.clone());
     let mount_watcher = MountWatcher::spawn_with_notifier(wake.clone());
     let media = Rc::new(MediaManager::new(initial_palette.clone(), wake.clone()));
     let worker = FsWorker::spawn_with_notifier(wake.clone());
@@ -792,10 +764,12 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
         if mount_watcher.take_changed() {
             ctrl_wake.handle_mounts_changed();
         }
-        if let Some(new_css) = theme_watcher.try_recv_latest() {
-            css_provider.load_from_string(&new_css);
-            let palette = load_palette();
-            apply_icon_theme(&palette.mode);
+        if let Some(update) = theme_watcher.try_recv_latest() {
+            css_provider.load_from_string(&update.css);
+            let palette = update.palette;
+            if let Some(settings) = gtk4::Settings::default() {
+                settings.set_gtk_icon_theme_name(Some(update.icon_theme));
+            }
             ctrl_wake.media.update_palette(palette.clone());
             ctrl_wake.sidebar.refresh_icons();
             ctrl_wake.primary_pane.file_view.refresh_icons();

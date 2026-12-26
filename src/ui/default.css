@@ -5,7 +5,21 @@ window.nixfile-window {
   font-size: 13px;
 }
 
+/* GTK theme gradients can hide the live Caelestia background colors. */
+headerbar.nixfile-header,
+.nixfile-term-btn,
+.nixfile-secondary-btn,
+button.suggested-action {
+  background-image: none;
+}
+
+headerbar.nixfile-header windowcontrols button {
+  background: transparent;
+  color: @nf_text;
+}
+
 headerbar.nixfile-header {
+  color: @nf_text;
   background-color: alpha(@nf_surface, 0.24);
   border-bottom: 1px solid alpha(@nf_border, 0.28);
   box-shadow: none;

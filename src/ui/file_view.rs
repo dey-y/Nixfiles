@@ -422,12 +422,13 @@ impl FileView {
         if count == 0 {
             return;
         }
-        let entries: Vec<FileEntry> = (0..count).filter_map(|i| self.entry_at(i)).collect();
-        let items: Vec<glib::BoxedAnyObject> = entries
-            .into_iter()
-            .map(glib::BoxedAnyObject::new)
-            .collect();
-        self.store.splice(0, count, &items);
+        // Rebind visible rows without replacing entries or losing selection.
+        let grid = self.grid_view.factory();
+        self.grid_view.set_factory(None::<&gtk4::ListItemFactory>);
+        self.grid_view.set_factory(grid.as_ref());
+        let list = self.list_view.factory();
+        self.list_view.set_factory(None::<&gtk4::ListItemFactory>);
+        self.list_view.set_factory(list.as_ref());
     }
 
     pub fn show_error(&self, message: &str) {

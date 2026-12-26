@@ -1,4 +1,4 @@
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{EventKind, RecursiveMode, Watcher};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
@@ -16,7 +16,7 @@ struct CaelestiaFile {
     colours: HashMap<String, String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ThemePalette {
     pub mode: String,
     pub bg: String,
@@ -57,13 +57,6 @@ pub fn user_css_path() -> Option<PathBuf> {
         .map(|base| base.join("nixfile").join("style.css"))
 }
 
-pub fn load_palette() -> ThemePalette {
-    let Some(path) = caelestia_scheme_path() else {
-        return ThemePalette::default();
-    };
-    load_palette_from_path(&path).unwrap_or_default()
-}
-
 pub fn load_palette_from_path(path: &Path) -> Option<ThemePalette> {
     let raw = fs::read_to_string(path).ok()?;
     parse_caelestia_json(&raw)
@@ -80,6 +73,9 @@ fn normalize_hex(raw: &str) -> String {
 
 pub fn parse_caelestia_json(raw: &str) -> Option<ThemePalette> {
     let parsed: CaelestiaFile = serde_json::from_str(raw).ok()?;
+    if parsed.colours.is_empty() {
+        return None;
+    }
     let mut palette = ThemePalette::default();
     if !parsed.mode.is_empty() {
         palette.mode = parsed.mode;
@@ -146,133 +142,133 @@ pub fn build_css(default_css: &str, palette: &ThemePalette, user_css: Option<&st
     out
 }
 
-pub fn load_combined_css(default_css: &str) -> String {
-    let palette = load_palette();
-    let user_css = user_css_path().and_then(|p| fs::read_to_string(p).ok());
-    build_css(default_css, &palette, user_css.as_deref())
+pub struct ThemeUpdate {
+    pub css: String,
+    pub palette: ThemePalette,
+    pub icon_theme: &'static str,
 }
 
 pub struct ThemeWatcher {
-    receiver: Receiver<String>,
+    receiver: Receiver<ThemeUpdate>,
+    stop: mpsc::Sender<Signal>,
+}
+
+enum Signal {
+    Reload,
+    Stop,
+}
+
+impl Drop for ThemeWatcher {
+    fn drop(&mut self) {
+        let _ = self.stop.send(Signal::Stop);
+    }
 }
 
 impl ThemeWatcher {
-    #[cfg(test)]
-    pub fn spawn(default_css: &'static str) -> Self {
-        Self::spawn_with_notifier(default_css, Arc::new(|| {}))
-    }
-
     pub fn spawn_with_notifier(
         default_css: &'static str,
+        icon_dirs: Vec<PathBuf>,
         on_ready: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
-        let receiver = spawn_theme_watcher_with_notifier(default_css, on_ready);
-        Self { receiver }
+        Self::watch(
+            default_css,
+            icon_dirs,
+            [caelestia_scheme_path(), user_css_path()],
+            on_ready,
+        )
     }
 
-    pub fn try_recv_latest(&self) -> Option<String> {
-        let mut latest = None;
-        while let Ok(css) = self.receiver.try_recv() {
-            latest = Some(css);
-        }
-        latest
+    fn watch(
+        default_css: &'static str,
+        icon_dirs: Vec<PathBuf>,
+        paths: [Option<PathBuf>; 2],
+        on_ready: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let (stop, signals) = mpsc::channel();
+        let events = stop.clone();
+        thread::Builder::new()
+            .name("nixfile-theme-watcher".into())
+            .spawn(move || {
+                let watched = paths.clone();
+                let mut watcher =
+                    notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+                        if let Ok(event) = result
+                            && (matches!(event.kind, EventKind::Access(_))
+                                || !event
+                                    .paths
+                                    .iter()
+                                    .any(|p| watched.iter().flatten().any(|w| w == p)))
+                        {
+                            return;
+                        }
+                        let _ = events.send(Signal::Reload);
+                    })
+                    .ok();
+                if let Some(w) = watcher.as_mut() {
+                    for dir in paths.iter().flatten().filter_map(|p| p.parent()) {
+                        let _ = w.watch(dir, RecursiveMode::NonRecursive);
+                    }
+                }
+
+                // Keep the last complete palette across truncate/write and rename gaps.
+                let mut palette = ThemePalette::default();
+                let mut last = None;
+                loop {
+                    if let Some(next) = paths[0].as_deref().and_then(load_palette_from_path) {
+                        palette = next;
+                    }
+                    let extra = paths[1].as_ref().and_then(|p| fs::read_to_string(p).ok());
+                    let state = (palette.clone(), extra);
+                    if last.as_ref() != Some(&state) {
+                        let css = build_css(default_css, &palette, state.1.as_deref());
+                        let icon_theme = choose_icon_theme(&palette.mode, &icon_dirs);
+                        if sender
+                            .send(ThemeUpdate {
+                                css,
+                                palette: palette.clone(),
+                                icon_theme,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        on_ready();
+                        last = Some(state);
+                    }
+                    // Recover missed events and directories created after launch.
+                    match signals.recv_timeout(Duration::from_secs(2)) {
+                        Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Ok(Signal::Reload) => {
+                            thread::sleep(Duration::from_millis(80));
+                            if signals.try_iter().any(|s| matches!(s, Signal::Stop)) {
+                                break;
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                }
+            })
+            .expect("theme worker");
+        Self { receiver, stop }
+    }
+
+    pub fn try_recv_latest(&self) -> Option<ThemeUpdate> {
+        self.receiver.try_iter().last()
     }
 }
 
-fn spawn_theme_watcher_with_notifier(
-    default_css: impl Into<String>,
-    on_ready: Arc<dyn Fn() + Send + Sync>,
-) -> Receiver<String> {
-    let (sender, receiver) = mpsc::channel();
-    let default_css = default_css.into();
-    let _ = sender.send(load_combined_css(&default_css));
-    on_ready();
-    spawn_theme_thread(default_css, sender, on_ready);
-    receiver
-}
-
-fn spawn_theme_thread(
-    default_css: String,
-    sender: mpsc::Sender<String>,
-    on_ready: Arc<dyn Fn() + Send + Sync>,
-) {
-    let _ = thread::Builder::new()
-        .name("nixfile-theme-watcher".to_string())
-        .spawn(move || watch_theme_files(default_css, sender, on_ready));
-}
-
-fn watch_theme_files(
-    default_css: String,
-    sender: mpsc::Sender<String>,
-    on_ready: Arc<dyn Fn() + Send + Sync>,
-) {
-    let scheme_path = caelestia_scheme_path();
-    let user_css_path = user_css_path();
-    let watched_files = [scheme_path.as_deref(), user_css_path.as_deref()];
-    let parent_dirs = watched_files
-        .iter()
-        .filter_map(|path| path.and_then(Path::parent))
-        .filter(|path| path.is_dir())
-        .map(Path::to_path_buf)
-        .fold(Vec::<PathBuf>::new(), |mut dirs, path| {
-            if !dirs.contains(&path) {
-                dirs.push(path);
-            }
-            dirs
-        });
-
-    let (event_sender, event_receiver) = mpsc::channel::<notify::Result<Event>>();
-    let Ok(mut watcher) = notify::recommended_watcher(move |event| {
-        let _ = event_sender.send(event);
-    }) else {
-        return;
+fn choose_icon_theme(mode: &str, dirs: &[PathBuf]) -> &'static str {
+    let preferred = super::icons::icon_theme_for_mode(mode);
+    let fallback = if mode.eq_ignore_ascii_case("dark") {
+        "Papirus-Dark"
+    } else {
+        "Papirus-Light"
     };
-
-    if watch_parent_dirs(&mut watcher, &parent_dirs).is_err() {
-        return;
-    }
-
-    while let Ok(first_event) = event_receiver.recv() {
-        let relevant = first_event
-            .as_ref()
-            .map(|event| event_is_relevant(event, &watched_files))
-            .unwrap_or(false);
-        if !relevant {
-            continue;
-        }
-
-        // Caelestia and most editors write through a temporary file + rename.
-        // Coalesce the burst so GTK receives one complete stylesheet only.
-        while event_receiver
-            .recv_timeout(Duration::from_millis(120))
-            .is_ok()
-        {}
-        if sender.send(load_combined_css(&default_css)).is_err() {
-            break;
-        }
-        on_ready();
-    }
-}
-
-fn watch_parent_dirs(watcher: &mut RecommendedWatcher, dirs: &[PathBuf]) -> notify::Result<()> {
-    for directory in dirs {
-        watcher.watch(directory, RecursiveMode::NonRecursive)?;
-    }
-    Ok(())
-}
-
-fn event_is_relevant(event: &Event, watched_files: &[Option<&Path>]) -> bool {
-    if event.paths.is_empty() {
-        return true;
-    }
-    event.paths.iter().any(|changed| {
-        watched_files.iter().flatten().any(|watched| {
-            changed == watched
-                || changed.file_name().is_some()
-                    && changed.parent() == watched.parent()
-                    && changed.file_name() == watched.file_name()
-        })
-    })
+    [preferred, "WhiteSur", fallback]
+        .into_iter()
+        .find(|name| dirs.iter().any(|d| d.join(name).is_dir()))
+        .unwrap_or(preferred)
 }
 
 #[cfg(test)]
@@ -311,9 +307,85 @@ mod tests {
 
     #[test]
     fn watcher_delivers_initial_css_without_a_display() {
-        let watcher = ThemeWatcher::spawn("window { color: @nf_text; }");
-        let css = watcher.try_recv_latest().expect("CSS inicial");
-        assert!(css.contains("@define-color nf_text"));
-        assert!(css.contains("window { color: @nf_text; }"));
+        let watcher = ThemeWatcher::watch(
+            "window { color: @nf_text; }",
+            vec![],
+            [None, None],
+            Arc::new(|| {}),
+        );
+        let update = watcher
+            .receiver
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        assert!(update.css.contains("@define-color nf_text"));
+        assert!(update.css.contains("window { color: @nf_text; }"));
+    }
+
+    #[test]
+    fn recovers_when_caelestia_starts_after_the_window() {
+        let dir = std::env::temp_dir().join(format!("nixfile-late-theme-{}", std::process::id()));
+        let path = dir.join("scheme.json");
+        let watcher = ThemeWatcher::watch("", vec![], [Some(path.clone()), None], Arc::new(|| {}));
+        let next = || {
+            watcher
+                .receiver
+                .recv_timeout(Duration::from_secs(4))
+                .unwrap()
+        };
+        assert_eq!(next().palette, ThemePalette::default());
+        fs::create_dir(&dir).unwrap();
+        fs::write(&path, r#"{"colours":{"primary":"abcdef"}}"#).unwrap();
+        assert_eq!(next().palette.primary, "#abcdef");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reloads_atomic_replacements_and_ignores_reads() {
+        let dir = std::env::temp_dir().join(format!("nixfile-theme-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scheme.json");
+        fs::write(&path, r#"{"mode":"light","colours":{"primary":"123456"}}"#).unwrap();
+        let watcher = ThemeWatcher::watch(
+            "window { color: @nf_text; }",
+            vec![],
+            [Some(path.clone()), None],
+            Arc::new(|| {}),
+        );
+        let next = || {
+            watcher
+                .receiver
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap()
+        };
+        let first = next();
+        assert_eq!(first.palette.mode, "light");
+        assert_eq!(first.palette.primary, "#123456");
+        // Wallpaper changes can keep the same mode.
+        fs::write(&path, r#"{"mode":"light","colours":{"primary":"fedcba"}}"#).unwrap();
+        let accent = next();
+        assert_eq!(accent.palette.mode, "light");
+        assert!(accent.css.contains("nf_primary #fedcba"));
+        fs::write(&path, "{").unwrap();
+        assert!(
+            watcher
+                .receiver
+                .recv_timeout(Duration::from_millis(200))
+                .is_err()
+        );
+        let tmp = dir.join("new");
+        fs::write(&tmp, r#"{"mode":"dark","colours":{"primary":"abcdef"}}"#).unwrap();
+        fs::rename(tmp, &path).unwrap();
+        let second = next();
+        assert_eq!(second.palette.mode, "dark");
+        assert!(second.css.contains("nf_primary #abcdef"));
+        assert!(second.css.contains("window { color: @nf_text; }"));
+        fs::read(&path).unwrap();
+        assert!(
+            watcher
+                .receiver
+                .recv_timeout(Duration::from_millis(200))
+                .is_err()
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }
