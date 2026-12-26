@@ -34,7 +34,11 @@ pub struct LaunchConfig {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "nixfile", version, about = "Gestor de archivos y selector 2-en-1")]
+#[command(
+    name = "nixfile",
+    version,
+    about = "Gestor de archivos y selector 2-en-1"
+)]
 struct RawCli {
     /// Carpeta inicial en modo gestor
     path: Option<PathBuf>,
@@ -103,10 +107,12 @@ fn resolve_start_dir(candidate: Option<PathBuf>) -> PathBuf {
         if path.is_dir() {
             return path.canonicalize().unwrap_or(path);
         }
-        if let Some(parent) = path.parent() {
-            if parent.is_dir() {
-                return parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
-            }
+        if let Some(parent) = path.parent()
+            && parent.is_dir()
+        {
+            return parent
+                .canonicalize()
+                .unwrap_or_else(|_| parent.to_path_buf());
         }
     }
 

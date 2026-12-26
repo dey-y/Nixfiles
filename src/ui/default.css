@@ -1,63 +1,796 @@
 window.nixfile-window {
-  background-color: alpha(@nf_bg, 0.88);
+  background-color: alpha(@nf_bg, 0.46);
   color: @nf_text;
-  font-family: "Cantarell", "Noto Sans", sans-serif;
+  font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
+  font-size: 13px;
 }
 
 headerbar.nixfile-header {
-  background-color: alpha(@nf_surface, 0.92);
-  border-bottom: 1px solid alpha(@nf_border, 0.55);
+  background-color: alpha(@nf_surface, 0.24);
+  border-bottom: 1px solid alpha(@nf_border, 0.28);
   box-shadow: none;
-  min-height: 40px;
+  min-height: 44px;
+  padding: 0 10px;
 }
 
-.nixfile-badge {
-  background-color: alpha(@nf_primary, 0.18);
+.nixfile-icon-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 6px;
+  color: @nf_text;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.nixfile-icon-btn:hover {
+  background-color: alpha(@nf_surface_alt, 0.85);
+}
+
+.nixfile-icon-btn:checked {
+  background-color: alpha(@nf_primary, 0.20);
   color: @nf_primary;
-  border: 1px solid alpha(@nf_primary, 0.45);
-  border-radius: 999px;
-  padding: 2px 10px;
+}
+
+.nixfile-icon-btn:disabled {
+  opacity: 0.34;
+}
+
+.nixfile-segmented {
+  background-color: alpha(@nf_surface_alt, 0.55);
+  border: 1px solid alpha(@nf_border, 0.45);
+  border-radius: 8px;
+  padding: 2px;
+}
+
+.nixfile-seg-btn {
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  min-width: 30px;
+  min-height: 26px;
+  padding: 0 7px;
+  color: @nf_muted;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.nixfile-seg-btn:hover {
+  color: @nf_text;
+}
+
+.nixfile-seg-btn:checked {
+  background-color: alpha(@nf_primary, 0.22);
+  color: @nf_primary;
+}
+
+.nixfile-density-group {
+  margin-left: 4px;
+}
+
+.nixfile-density-btn {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 6px;
   font-size: 11px;
+  font-weight: 700;
+}
+
+.nixfile-search-bar {
+  padding: 0 2px;
+}
+
+.nixfile-scope-btn {
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
   font-weight: 600;
 }
 
+.nixfile-path-pill {
+  background-color: alpha(@nf_surface_alt, 0.48);
+  border: 1px solid alpha(@nf_border, 0.42);
+  border-radius: 9px;
+  padding: 2px 6px;
+}
+
+.nixfile-breadcrumbs {
+  padding: 0 2px;
+}
+
+.nixfile-crumb-btn {
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 4px 8px;
+  min-height: 26px;
+  color: @nf_muted;
+  font-weight: 500;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.nixfile-crumb-btn:hover {
+  background-color: alpha(@nf_surface_alt, 0.85);
+  color: @nf_text;
+}
+
+.nixfile-crumb-btn.is-current {
+  color: @nf_text;
+  font-weight: 600;
+}
+
+.nixfile-crumb-sep {
+  color: alpha(@nf_muted, 0.55);
+  font-size: 13px;
+}
+
+.nixfile-badge {
+  background-color: alpha(@nf_primary, 0.16);
+  color: @nf_primary;
+  border: 1px solid alpha(@nf_primary, 0.42);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.nixfile-entry {
+  background-color: alpha(@nf_surface_alt, 0.78);
+  color: @nf_text;
+  border: 1px solid alpha(@nf_border, 0.65);
+  border-radius: 8px;
+  padding: 5px 10px;
+  min-height: 30px;
+}
+
+.nixfile-entry:focus-within {
+  border-color: @nf_primary;
+}
+
+.nixfile-path-entry {
+  font-family: "JetBrainsMono Nerd Font", monospace;
+  font-size: 12.5px;
+}
+
+.nixfile-action-bar {
+  background-color: alpha(@nf_surface, 0.14);
+  border-bottom: 1px solid alpha(@nf_border, 0.24);
+  padding: 5px 12px;
+}
+
+.nixfile-action-bar separator {
+  background-color: alpha(@nf_border, 0.45);
+  margin: 4px 4px;
+}
+
+.nixfile-tool-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 5px 10px;
+  min-height: 28px;
+  color: @nf_text;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.nixfile-tool-btn:hover {
+  background-color: alpha(@nf_surface_alt, 0.85);
+  border-color: alpha(@nf_border, 0.42);
+}
+
+.nixfile-tool-btn:disabled {
+  opacity: 0.34;
+}
+
+.nixfile-tool-btn.is-danger:hover {
+  background-color: alpha(#f38ba8, 0.16);
+  border-color: alpha(#f38ba8, 0.4);
+  color: #f38ba8;
+}
+
+.nixfile-sort-pill {
+  color: @nf_muted;
+  font-size: 12px;
+}
+
+.nixfile-sidebar-scroll {
+  background-color: alpha(@nf_surface, 0.20);
+  border-right: 1px solid alpha(@nf_border, 0.26);
+}
+
 .nixfile-sidebar {
-  background-color: alpha(@nf_surface, 0.72);
-  border-right: 1px solid alpha(@nf_border, 0.45);
-  padding: 10px 8px;
+  padding: 10px 6px;
+}
+
+.nixfile-sidebar-section {
+  color: @nf_muted;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 4px 8px 4px 8px;
+}
+
+.nixfile-sidebar-section.with-gap {
+  margin-top: 12px;
 }
 
 .nixfile-place-btn {
   background: transparent;
-  border: none;
-  border-radius: 8px;
-  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 5px 8px;
+  min-height: 30px;
   color: @nf_text;
+  font-size: 13px;
+  font-weight: 500;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.nixfile-place-btn.is-drive {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.nixfile-disk-usage {
+  margin-left: 0;
+  margin-right: 2px;
+  margin-top: 2px;
+}
+
+progressbar.nixfile-disk-bar {
+  min-height: 4px;
+}
+
+progressbar.nixfile-disk-bar trough {
+  min-height: 4px;
+  border-radius: 999px;
+  background-color: alpha(@nf_border, 0.45);
+}
+
+progressbar.nixfile-disk-bar progress {
+  min-height: 4px;
+  border-radius: 999px;
+  background-color: @nf_primary;
+}
+
+progressbar.nixfile-disk-bar.is-high progress {
+  background-color: #f38ba8;
+}
+
+.nixfile-disk-meta {
+  font-family: "JetBrainsMono Nerd Font", monospace;
+  font-size: 10px;
+  color: @nf_muted;
 }
 
 .nixfile-place-btn:hover {
-  background-color: alpha(@nf_surface_alt, 0.85);
+  background-color: alpha(@nf_surface_alt, 0.72);
+}
+
+.nixfile-place-btn.is-active {
+  background-color: alpha(@nf_primary, 0.16);
+  color: @nf_primary;
+  font-weight: 600;
+}
+
+.nixfile-sidebar-icon {
+  color: @nf_muted;
+}
+
+.nixfile-place-btn.is-active .nixfile-sidebar-icon {
+  color: @nf_primary;
+}
+
+.nixfile-place-btn.is-drop-target {
+  background-color: alpha(@nf_primary, 0.24);
+  border-color: @nf_primary;
+}
+
+.nixfile-unpin-btn {
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  color: @nf_muted;
+  opacity: 0.45;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.nixfile-pinned-row:hover .nixfile-unpin-btn {
+  opacity: 0.9;
+}
+
+.nixfile-unpin-btn:hover {
+  background-color: alpha(@nf_surface_alt, 0.72);
+  color: @nf_text;
+  opacity: 1.0;
+}
+
+.nixfile-pin-hint {
+  color: alpha(@nf_muted, 0.55);
+  font-size: 10.5px;
+  padding: 10px 8px 4px 8px;
+  border-radius: 8px;
+  border: 1px dashed transparent;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.nixfile-sidebar.is-pin-drop .nixfile-pin-hint,
+.nixfile-pin-hint.is-pin-drop {
+  border-color: alpha(@nf_primary, 0.72);
+  background-color: alpha(@nf_primary, 0.14);
+  color: @nf_primary;
 }
 
 .nixfile-content {
-  padding: 16px 20px;
+  background-color: transparent;
 }
 
-.nixfile-path {
+.nixfile-subbar {
+  background-color: alpha(@nf_surface, 0.84);
+  border-bottom: 1px solid alpha(@nf_border, 0.42);
+  padding: 8px 14px;
+}
+
+.nixfile-prompt-title {
+  color: @nf_muted;
+  font-weight: 600;
+}
+
+.nixfile-col-header {
+  background-color: alpha(@nf_surface, 0.44);
+  border-bottom: 1px solid alpha(@nf_border, 0.36);
+  padding: 4px 16px 4px 48px;
+}
+
+.nixfile-col-btn {
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  padding: 3px 6px;
+  min-height: 24px;
+  color: @nf_muted;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.nixfile-col-btn:hover {
+  color: @nf_text;
+  background-color: alpha(@nf_surface_alt, 0.65);
+}
+
+/* GridView (default modern visual grid) */
+gridview.nixfile-grid {
+  background-color: transparent;
+  padding: 10px 12px;
+}
+
+gridview.nixfile-grid > child {
+  background: transparent;
+  border-radius: 10px;
+  padding: 2px;
+  margin: 2px;
+  transition: background-color 150ms ease;
+}
+
+gridview.nixfile-grid > child:hover {
+  background-color: alpha(@nf_surface_alt, 0.56);
+}
+
+gridview.nixfile-grid > child:selected {
+  background-color: alpha(@nf_primary, 0.22);
+}
+
+.nixfile-tile {
+  padding: 6px 4px 5px 4px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.nixfile-tile.is-drop-target {
+  background-color: alpha(@nf_primary, 0.20);
+  border-color: @nf_primary;
+}
+
+.nixfile-tile.is-hidden {
+  opacity: 0.58;
+}
+
+.nixfile-tile-thumb {
+  border-radius: 8px;
+}
+
+.nixfile-tile-picture.is-photo {
+  border-radius: 7px;
+  border: 1px solid alpha(@nf_border, 0.55);
+  background-color: alpha(@nf_surface_alt, 0.45);
+}
+
+.nixfile-video-badge {
+  background-color: alpha(#0b0d12, 0.78);
+  color: #ffffff;
+  border-radius: 999px;
+  padding: 1px 6px;
+  margin: 4px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.nixfile-tile-name {
+  font-size: 12px;
+  color: @nf_text;
+}
+
+.nixfile-tile.is-dir .nixfile-tile-name {
+  font-weight: 600;
+}
+
+/* ListView */
+listview.nixfile-list {
+  background-color: transparent;
+  padding: 6px 10px;
+}
+
+listview.nixfile-list > row {
+  border-radius: 8px;
+  margin: 1px 0;
+  padding: 0;
+  transition: background-color 140ms ease;
+}
+
+listview.nixfile-list > row:hover {
+  background-color: alpha(@nf_surface_alt, 0.62);
+}
+
+listview.nixfile-list > row:selected {
+  background-color: alpha(@nf_primary, 0.22);
+  color: @nf_text;
+}
+
+.nixfile-row {
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+
+.nixfile-row.is-drop-target {
+  background-color: alpha(@nf_primary, 0.20);
+  border-color: @nf_primary;
+}
+
+.nixfile-row.is-dir .nixfile-row-name {
+  font-weight: 600;
+}
+
+.nixfile-row.is-hidden {
+  opacity: 0.58;
+}
+
+.nixfile-row-picture.is-photo {
+  border-radius: 4px;
+}
+
+.nixfile-row-meta {
   font-family: "JetBrainsMono Nerd Font", monospace;
   font-size: 12px;
   color: @nf_muted;
 }
 
+.is-drop-canvas {
+  box-shadow: inset 0 0 0 2px alpha(@nf_primary, 0.65);
+}
+
+.nixfile-empty-state,
+.nixfile-error-state {
+  color: @nf_muted;
+  font-size: 14px;
+  padding: 36px;
+}
+
+.nixfile-error-state {
+  color: #f38ba8;
+}
+
+/* Right / Bottom Adaptive Inspector / Preview Panel */
+.nixfile-preview-panel {
+  background-color: alpha(@nf_surface, 0.26);
+}
+
+.nixfile-preview-panel.is-right {
+  border-left: 1px solid alpha(@nf_border, 0.28);
+}
+
+.nixfile-preview-panel.is-bottom {
+  border-top: 1px solid alpha(@nf_border, 0.28);
+}
+
+/* Embedded VTE4 Terminal Panel */
+.nixfile-terminal-panel {
+  background-color: alpha(@nf_bg, 0.34);
+  border-left: 1px solid alpha(@nf_border, 0.30);
+}
+
+.nixfile-terminal-header {
+  background-color: alpha(@nf_surface, 0.20);
+  border-bottom: 1px solid alpha(@nf_border, 0.24);
+  padding: 5px 10px;
+}
+
+.nixfile-terminal-body {
+  padding: 6px 8px;
+}
+
+.nixfile-terminal-title {
+  color: @nf_primary;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.nixfile-term-btn {
+  background-color: alpha(@nf_surface_alt, 0.48);
+  color: @nf_text;
+  border: 1px solid alpha(@nf_border, 0.38);
+  border-radius: 6px;
+  padding: 2px 8px;
+  min-height: 24px;
+  font-family: "JetBrainsMono Nerd Font", monospace;
+  font-size: 11px;
+}
+
+.nixfile-term-btn:hover {
+  background-color: alpha(@nf_primary, 0.18);
+  border-color: alpha(@nf_primary, 0.50);
+}
+
+.nixfile-preview-header {
+  padding: 8px 12px 6px 14px;
+  border-bottom: 1px solid alpha(@nf_border, 0.24);
+}
+
+.nixfile-preview-pill {
+  color: @nf_primary;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.nixfile-preview-body {
+  padding: 12px 14px;
+}
+
+.nixfile-preview-stage {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.nixfile-preview-stage-frame {
+  background: transparent;
+  border: none;
+}
+
+.nixfile-preview-resize-grip {
+  background-color: alpha(@nf_bg, 0.58);
+  color: @nf_text;
+  border: 1px solid alpha(@nf_border, 0.55);
+  border-radius: 7px;
+  margin: 6px;
+  font-size: 12px;
+  opacity: 0.42;
+  transition: opacity 150ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+
+.nixfile-preview-stage-frame:hover .nixfile-preview-resize-grip,
+.nixfile-preview-resize-grip:hover,
+.nixfile-preview-resize-grip.is-resizing {
+  opacity: 0.96;
+  background-color: alpha(@nf_surface_alt, 0.85);
+  border-color: @nf_primary;
+  color: @nf_primary;
+}
+
+.nixfile-preview-resize-grip.is-resizing {
+  background-color: alpha(@nf_primary, 0.25);
+}
+
+.nixfile-preview-photo {
+  border-radius: 6px;
+}
+
+.nixfile-preview-video {
+  border-radius: 8px;
+  background-color: alpha(#000000, 0.45);
+}
+
+.nixfile-preview-code-scroll {
+  background-color: alpha(@nf_bg, 0.65);
+  border-radius: 8px;
+}
+
+.nixfile-preview-code {
+  font-family: "JetBrainsMono Nerd Font", monospace;
+  font-size: 11.5px;
+  color: @nf_text;
+  padding: 8px;
+}
+
+.nixfile-preview-name {
+  font-size: 15px;
+  font-weight: 700;
+  color: @nf_text;
+}
+
+.nixfile-preview-actions button.is-danger:hover {
+  color: #f38ba8;
+  border-color: alpha(#f38ba8, 0.5);
+}
+
+.nixfile-meta-key {
+  font-size: 11px;
+  font-weight: 600;
+  color: @nf_muted;
+  letter-spacing: 0.04em;
+}
+
+.nixfile-meta-val {
+  font-family: "JetBrainsMono Nerd Font", monospace;
+  font-size: 12px;
+  color: @nf_text;
+}
+
+/* Integrated Image Lightbox Viewer */
+.nixfile-viewer-backdrop {
+  background-color: alpha(@nf_bg, 0.94);
+}
+
+.nixfile-viewer-topbar {
+  background-color: alpha(@nf_surface, 0.90);
+  border-bottom: 1px solid alpha(@nf_border, 0.45);
+  padding: 10px 16px;
+}
+
+.nixfile-viewer-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: @nf_text;
+}
+
+.nixfile-viewer-counter {
+  font-family: "JetBrainsMono Nerd Font", monospace;
+  font-size: 12px;
+  color: @nf_muted;
+  padding: 0 8px;
+}
+
+.nixfile-viewer-stage {
+  padding: 20px 16px;
+}
+
+.nixfile-viewer-nav {
+  background-color: alpha(@nf_surface_alt, 0.80);
+  color: @nf_text;
+  border: 1px solid alpha(@nf_border, 0.55);
+  border-radius: 999px;
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.nixfile-viewer-nav:hover {
+  background-color: alpha(@nf_primary, 0.25);
+  border-color: @nf_primary;
+}
+
+.nixfile-viewer-nav:disabled {
+  opacity: 0.25;
+}
+
+/* Status & Picker Bars */
+.nixfile-status-bar {
+  background-color: alpha(@nf_surface, 0.22);
+  border-top: 1px solid alpha(@nf_border, 0.26);
+  padding: 5px 14px;
+  min-height: 26px;
+}
+
+.nixfile-status-count,
+.nixfile-status-msg {
+  font-size: 12px;
+  color: @nf_muted;
+}
+
+.nixfile-status-msg.is-error {
+  color: #f38ba8;
+  font-weight: 600;
+}
+
 .nixfile-picker-bar {
-  background-color: alpha(@nf_surface, 0.94);
+  background-color: alpha(@nf_surface, 0.96);
   border-top: 1px solid alpha(@nf_border, 0.55);
   padding: 10px 14px;
+}
+
+.nixfile-picker-caption {
+  color: @nf_muted;
+  font-weight: 600;
+}
+
+.nixfile-picker-summary {
+  font-family: "JetBrainsMono Nerd Font", monospace;
+  font-size: 12px;
+  color: @nf_muted;
+}
+
+.nixfile-secondary-btn {
+  background-color: alpha(@nf_surface_alt, 0.82);
+  color: @nf_text;
+  border: 1px solid alpha(@nf_border, 0.55);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-weight: 500;
+}
+
+.nixfile-secondary-btn:hover {
+  background-color: @nf_surface_alt;
 }
 
 button.suggested-action {
   background-color: @nf_primary;
   color: @nf_on_primary;
+  border: none;
   border-radius: 8px;
+  padding: 6px 16px;
   font-weight: 600;
+}
+
+button.suggested-action:disabled {
+  opacity: 0.42;
+}
+
+popover.nixfile-context-menu > contents {
+  background-color: @nf_surface;
+  border: 1px solid alpha(@nf_border, 0.75);
+  border-radius: 10px;
+  padding: 5px;
+  box-shadow: 0 8px 24px alpha(#000000, 0.30);
+}
+
+.nixfile-menu-box {
+  min-width: 196px;
+}
+
+.nixfile-menu-btn {
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: @nf_text;
+}
+
+.nixfile-menu-btn:hover {
+  background-color: alpha(@nf_surface_alt, 0.9);
+}
+
+.nixfile-menu-btn:disabled {
+  opacity: 0.36;
+}
+
+.nixfile-menu-btn.is-danger {
+  color: #f38ba8;
+}
+
+.nixfile-menu-shortcut {
+  font-family: "JetBrainsMono Nerd Font", monospace;
+  font-size: 11px;
+  color: @nf_muted;
+}
+
+.nixfile-menu-sep {
+  margin: 4px 6px;
+  background-color: alpha(@nf_border, 0.5);
 }

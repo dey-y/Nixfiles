@@ -2,8 +2,8 @@ mod core;
 mod ui;
 
 use crate::core::cli::LaunchConfig;
-use gtk4::prelude::*;
 use gtk4::Application;
+use gtk4::prelude::*;
 
 const APP_ID: &str = "dev.dey.Nixfile";
 

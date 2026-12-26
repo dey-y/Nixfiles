@@ -1,7 +1,11 @@
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize)]
 struct CaelestiaFile {
@@ -82,10 +86,10 @@ pub fn parse_caelestia_json(raw: &str) -> Option<ThemePalette> {
 
     let get = |keys: &[&str], fallback: &str| -> String {
         for key in keys {
-            if let Some(val) = parsed.colours.get(*key) {
-                if !val.trim().is_empty() {
-                    return normalize_hex(val);
-                }
+            if let Some(val) = parsed.colours.get(*key)
+                && !val.trim().is_empty()
+            {
+                return normalize_hex(val);
             }
         }
         fallback.to_string()
@@ -132,11 +136,11 @@ pub fn build_css(default_css: &str, palette: &ThemePalette, user_css: Option<&st
     let mut out = String::with_capacity(vars.len() + default_css.len() + 256);
     out.push_str(&vars);
     out.push_str(default_css);
-    if let Some(extra) = user_css {
-        if !extra.trim().is_empty() {
-            out.push_str("\n/* Usuario (~/.config/nixfile/style.css) */\n");
-            out.push_str(extra);
-        }
+    if let Some(extra) = user_css
+        && !extra.trim().is_empty()
+    {
+        out.push_str("\n/* Usuario (~/.config/nixfile/style.css) */\n");
+        out.push_str(extra);
     }
     out
 }
@@ -145,6 +149,108 @@ pub fn load_combined_css(default_css: &str) -> String {
     let palette = load_palette();
     let user_css = user_css_path().and_then(|p| fs::read_to_string(p).ok());
     build_css(default_css, &palette, user_css.as_deref())
+}
+
+pub struct ThemeWatcher {
+    receiver: Receiver<String>,
+}
+
+impl ThemeWatcher {
+    pub fn spawn(default_css: &'static str) -> Self {
+        let receiver = spawn_theme_watcher(default_css);
+        Self { receiver }
+    }
+
+    pub fn try_recv_latest(&self) -> Option<String> {
+        let mut latest = None;
+        while let Ok(css) = self.receiver.try_recv() {
+            latest = Some(css);
+        }
+        latest
+    }
+}
+
+pub fn spawn_theme_watcher(default_css: impl Into<String>) -> Receiver<String> {
+    let (sender, receiver) = mpsc::channel();
+    let default_css = default_css.into();
+    let _ = sender.send(load_combined_css(&default_css));
+    spawn_theme_thread(default_css, sender);
+    receiver
+}
+
+fn spawn_theme_thread(default_css: String, sender: mpsc::Sender<String>) {
+    let _ = thread::Builder::new()
+        .name("nixfile-theme-watcher".to_string())
+        .spawn(move || watch_theme_files(default_css, sender));
+}
+
+fn watch_theme_files(default_css: String, sender: mpsc::Sender<String>) {
+    let scheme_path = caelestia_scheme_path();
+    let user_css_path = user_css_path();
+    let watched_files = [scheme_path.as_deref(), user_css_path.as_deref()];
+    let parent_dirs = watched_files
+        .iter()
+        .filter_map(|path| path.and_then(Path::parent))
+        .filter(|path| path.is_dir())
+        .map(Path::to_path_buf)
+        .fold(Vec::<PathBuf>::new(), |mut dirs, path| {
+            if !dirs.contains(&path) {
+                dirs.push(path);
+            }
+            dirs
+        });
+
+    let (event_sender, event_receiver) = mpsc::channel::<notify::Result<Event>>();
+    let Ok(mut watcher) = notify::recommended_watcher(move |event| {
+        let _ = event_sender.send(event);
+    }) else {
+        return;
+    };
+
+    if watch_parent_dirs(&mut watcher, &parent_dirs).is_err() {
+        return;
+    }
+
+    while let Ok(first_event) = event_receiver.recv() {
+        let relevant = first_event
+            .as_ref()
+            .map(|event| event_is_relevant(event, &watched_files))
+            .unwrap_or(false);
+        if !relevant {
+            continue;
+        }
+
+        // Caelestia and most editors write through a temporary file + rename.
+        // Coalesce the burst so GTK receives one complete stylesheet only.
+        while event_receiver
+            .recv_timeout(Duration::from_millis(120))
+            .is_ok()
+        {}
+        if sender.send(load_combined_css(&default_css)).is_err() {
+            break;
+        }
+    }
+}
+
+fn watch_parent_dirs(watcher: &mut RecommendedWatcher, dirs: &[PathBuf]) -> notify::Result<()> {
+    for directory in dirs {
+        watcher.watch(directory, RecursiveMode::NonRecursive)?;
+    }
+    Ok(())
+}
+
+fn event_is_relevant(event: &Event, watched_files: &[Option<&Path>]) -> bool {
+    if event.paths.is_empty() {
+        return true;
+    }
+    event.paths.iter().any(|changed| {
+        watched_files.iter().flatten().any(|watched| {
+            changed == watched
+                || changed.file_name().is_some()
+                    && changed.parent() == watched.parent()
+                    && changed.file_name() == watched.file_name()
+        })
+    })
 }
 
 #[cfg(test)]
@@ -172,8 +278,20 @@ mod tests {
 
     #[test]
     fn builds_css_with_defines_and_user_override() {
-        let css = build_css("window { color: @nf_text; }", &ThemePalette::default(), Some("window { opacity: 0.9; }"));
+        let css = build_css(
+            "window { color: @nf_text; }",
+            &ThemePalette::default(),
+            Some("window { opacity: 0.9; }"),
+        );
         assert!(css.contains("@define-color nf_primary #89b4fa;"));
         assert!(css.contains("window { opacity: 0.9; }"));
+    }
+
+    #[test]
+    fn watcher_delivers_initial_css_without_a_display() {
+        let watcher = ThemeWatcher::spawn("window { color: @nf_text; }");
+        let css = watcher.try_recv_latest().expect("CSS inicial");
+        assert!(css.contains("@define-color nf_text"));
+        assert!(css.contains("window { color: @nf_text; }"));
     }
 }

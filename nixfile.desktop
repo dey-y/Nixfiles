@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Nixfile
+GenericName=Gestor de archivos
+Comment=Gestor de archivos y selector del sistema 2-en-1
+Exec=nixfile %u
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileManager;Utility;
+Keywords=files;archivos;carpeta;folder;explorer;gestor;nixfile;
+MimeType=inode/directory;
+StartupNotify=true
+StartupWMClass=dev.dey.Nixfile

@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_dir="$(cd -- "$script_dir/.." && pwd)"
+user_home="${HOME:?HOME no está definido}"
+bin_dir="$user_home/.local/bin"
+lib_dir="$user_home/.local/lib/nixfile"
+applications_dir="$user_home/.local/share/applications"
+
+if command -v nix >/dev/null 2>&1; then
+    nix develop "$repo_dir" -c cargo build --release
+elif command -v cargo >/dev/null 2>&1; then
+    cargo build --release --manifest-path "$repo_dir/Cargo.toml"
+else
+    echo "Se necesita nix o cargo para compilar Nixfile" >&2
+    exit 1
+fi
+
+binary="$repo_dir/target/release/nixfile"
+if [[ ! -x "$binary" ]]; then
+    echo "No se encontró el binario compilado: $binary" >&2
+    exit 1
+fi
+
+mkdir -p -- "$bin_dir" "$lib_dir" "$applications_dir"
+
+gst_plugin_system_path=""
+gdk_pixbuf_module_file=""
+xdg_data_dirs=""
+ffmpegthumbnailer_bin=""
+if command -v nix >/dev/null 2>&1; then
+    runtime_env="$(
+        nix develop "$repo_dir" -c bash -c \
+            'printf "%s\n%s\n%s\n%s\n" "$GST_PLUGIN_SYSTEM_PATH_1_0" "$GDK_PIXBUF_MODULE_FILE" "$XDG_DATA_DIRS" "$(command -v ffmpegthumbnailer || true)"' \
+            2>/dev/null || true
+    )"
+    runtime_values=()
+    mapfile -t runtime_values <<< "$runtime_env"
+    gst_plugin_system_path="${runtime_values[0]:-}"
+    gdk_pixbuf_module_file="${runtime_values[1]:-}"
+    xdg_data_dirs="${runtime_values[2]:-}"
+    ffmpegthumbnailer_bin="${runtime_values[3]:-}"
+fi
+
+printf -v gst_plugin_system_path_q '%q' "$gst_plugin_system_path"
+printf -v gdk_pixbuf_module_file_q '%q' "$gdk_pixbuf_module_file"
+printf -v xdg_data_dirs_q '%q' "$xdg_data_dirs"
+printf -v ffmpegthumbnailer_bin_q '%q' "$ffmpegthumbnailer_bin"
+
+binary_path="$lib_dir/nixfile.bin"
+binary_tmp="$lib_dir/.nixfile.bin.$$.tmp"
+cp -- "$binary" "$binary_tmp"
+chmod 0755 "$binary_tmp"
+mv -f -- "$binary_tmp" "$binary_path"
+
+wrapper_tmp="$bin_dir/.nixfile.$$.tmp"
+cat > "$wrapper_tmp" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -n $gst_plugin_system_path_q ]]; then
+    export GST_PLUGIN_SYSTEM_PATH_1_0=$gst_plugin_system_path_q
+fi
+if [[ -n $gdk_pixbuf_module_file_q ]]; then
+    export GDK_PIXBUF_MODULE_FILE=$gdk_pixbuf_module_file_q
+fi
+if [[ -n $xdg_data_dirs_q ]]; then
+    export XDG_DATA_DIRS=$xdg_data_dirs_q
+fi
+if [[ -n $ffmpegthumbnailer_bin_q && -x $ffmpegthumbnailer_bin_q ]]; then
+    export PATH="$(dirname $ffmpegthumbnailer_bin_q):\$PATH"
+fi
+
+exec -a nixfile "$binary_path" "\$@"
+EOF
+chmod 0755 "$wrapper_tmp"
+mv -f -- "$wrapper_tmp" "$bin_dir/nixfile"
+
+desktop_tmp="$applications_dir/.nixfile.desktop.$$.tmp"
+sed "s|^Exec=nixfile|Exec=$bin_dir/nixfile|" "$repo_dir/nixfile.desktop" > "$desktop_tmp"
+chmod 0644 "$desktop_tmp"
+mv -f -- "$desktop_tmp" "$applications_dir/nixfile.desktop"
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$applications_dir" >/dev/null 2>&1 || true
+fi
+
+echo "Nixfile instalado en $bin_dir/nixfile"
+echo "Entrada desktop instalada en $applications_dir/nixfile.desktop"
