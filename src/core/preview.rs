@@ -4,6 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -272,6 +273,10 @@ pub struct PreviewWorker {
 
 impl PreviewWorker {
     pub fn spawn() -> Self {
+        Self::spawn_with_notifier(Arc::new(|| {}))
+    }
+
+    pub fn spawn_with_notifier(on_ready: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (request_tx, request_rx) = mpsc::channel::<PreviewRequest>();
         let (response_tx, response_rx) = mpsc::channel::<PreviewResponse>();
 
@@ -292,6 +297,7 @@ impl PreviewWorker {
                     if response_tx.send(response).is_err() {
                         break;
                     }
+                    on_ready();
                 }
             })
             .expect("no se pudo iniciar el worker de preview");

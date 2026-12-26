@@ -2,7 +2,6 @@ use crate::core::fs_ops::{
     FileEntry, SortField, SortOrder, TransferMode, format_modified, format_size,
 };
 use crate::core::icons::outline_icon_for_entry;
-use crate::core::places::is_pinned_folder;
 use crate::core::preview::{is_image_path, is_video_path};
 use crate::ui::media::MediaManager;
 use gtk4::prelude::*;
@@ -12,6 +11,7 @@ use gtk4::{
     Popover, ScrolledWindow, Separator, SignalListItemFactory, Stack, gdk, gio, glib,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -141,6 +141,7 @@ pub struct FileView {
     sort_mod_btn: Button,
     popover: Popover,
     menu_items: RefCell<Vec<ContextMenuItem>>,
+    pinned_paths: RefCell<HashSet<PathBuf>>,
 }
 
 impl FileView {
@@ -259,6 +260,7 @@ impl FileView {
             sort_mod_btn,
             popover,
             menu_items: RefCell::new(menu_items),
+            pinned_paths: RefCell::new(HashSet::new()),
         });
 
         let on_activate = Rc::new(on_activate);
@@ -462,6 +464,10 @@ impl FileView {
         self.selection.select_all();
     }
 
+    pub fn set_pinned_paths(&self, paths: HashSet<PathBuf>) {
+        *self.pinned_paths.borrow_mut() = paths;
+    }
+
     pub fn entry_count(&self) -> u32 {
         self.store.n_items()
     }
@@ -479,7 +485,7 @@ impl FileView {
             if item.action == FileAction::TogglePin {
                 item.button.set_visible(single_dir);
                 if single_dir {
-                    let pinned = is_pinned_folder(&selected[0].path);
+                    let pinned = self.pinned_paths.borrow().contains(&selected[0].path);
                     item.title_label.set_text(if pinned {
                         "Desanclar de barra lateral"
                     } else {

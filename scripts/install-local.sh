@@ -31,6 +31,10 @@ gdk_pixbuf_module_file=""
 xdg_data_dirs=""
 ffmpegthumbnailer_bin=""
 if command -v nix >/dev/null 2>&1; then
+    mkdir -p -- "$lib_dir"
+    # Registrar GC root del entorno runtime para que nix-collect-garbage no elimine
+    # GStreamer, gdk-pixbuf, WhiteSur ni ffmpegthumbnailer mientras Nixfile esté instalado.
+    nix develop --profile "$lib_dir/runtime-env-profile" "$repo_dir" -c true >/dev/null 2>&1 || true
     runtime_env="$(
         nix develop "$repo_dir" -c bash -c \
             'printf "%s\n%s\n%s\n%s\n" "$GST_PLUGIN_SYSTEM_PATH_1_0" "$GDK_PIXBUF_MODULE_FILE" "$XDG_DATA_DIRS" "$(command -v ffmpegthumbnailer || true)"' \
@@ -54,6 +58,12 @@ binary_tmp="$lib_dir/.nixfile.bin.$$.tmp"
 cp -- "$binary" "$binary_tmp"
 chmod 0755 "$binary_tmp"
 mv -f -- "$binary_tmp" "$binary_path"
+
+portal_wrapper_path="$lib_dir/portal-wrapper.sh"
+portal_wrapper_tmp="$lib_dir/.portal-wrapper.sh.$$.tmp"
+cp -- "$repo_dir/scripts/portal-wrapper.sh" "$portal_wrapper_tmp"
+chmod 0755 "$portal_wrapper_tmp"
+mv -f -- "$portal_wrapper_tmp" "$portal_wrapper_path"
 
 wrapper_tmp="$bin_dir/.nixfile.$$.tmp"
 cat > "$wrapper_tmp" <<EOF

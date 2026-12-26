@@ -194,16 +194,6 @@ pub fn unpin_folder(path: &Path) -> Result<bool, String> {
     unpin_folder_at(&config_path, path)
 }
 
-/// Returns whether a path is present in the persisted pinned-folder list.
-/// Invalid or unreadable configuration is treated as an empty list for this
-/// predicate so sidebar rendering never fails because of optional state.
-pub fn is_pinned_folder(path: &Path) -> bool {
-    let Some(config_path) = pinned_config_path() else {
-        return false;
-    };
-    is_pinned_folder_at(&config_path, path)
-}
-
 /// Loads the JSON array used by the pinned-folder store. Missing files mean an
 /// empty store; malformed files are reported so mutation callers can avoid
 /// overwriting user data they cannot parse.
@@ -325,6 +315,7 @@ fn unpin_folder_at(config_path: &Path, path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+#[cfg(test)]
 fn is_pinned_folder_at(config_path: &Path, path: &Path) -> bool {
     let target = normalize_path(path);
     load_pinned_from(config_path)

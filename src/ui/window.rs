@@ -4,7 +4,7 @@ use crate::core::fs_ops::{
     parse_uri_list, paths_to_uri_list, sort_entries, write_picker_output,
 };
 use crate::core::icons::icon_theme_for_mode;
-use crate::core::places::{is_pinned_folder, pin_folder, unpin_folder};
+use crate::core::places::{PlaceKind, pin_folder, unpin_folder};
 use crate::core::preview::{PreviewRequest, PreviewResponse, PreviewWorker, is_image_path};
 use crate::core::theme::{ThemeWatcher, load_combined_css, load_palette};
 use crate::ui::file_view::{FileAction, FileView, GridDensity, ViewMode};
@@ -23,11 +23,22 @@ use gtk4::{
     glib,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::time::Duration;
 
 const DEFAULT_CSS: &str = include_str!("default.css");
+
+type WakeHandler = Rc<dyn Fn()>;
+
+thread_local! {
+    static WAKE_HANDLERS: RefCell<HashMap<u64, WakeHandler>> = RefCell::new(HashMap::new());
+}
+
+static NEXT_WINDOW_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
 enum InlinePromptMode {
@@ -105,6 +116,7 @@ struct WindowController {
     visible_entries: RefCell<Vec<FileEntry>>,
     filter_query: RefCell<String>,
     clipboard: RefCell<Option<(TransferMode, Vec<PathBuf>)>>,
+    pinned_paths: RefCell<HashSet<PathBuf>>,
     prompt_mode: RefCell<Option<InlinePromptMode>>,
 }
 
@@ -156,10 +168,29 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     let css_provider = install_css();
     let initial_palette = load_palette();
     apply_icon_theme(&initial_palette.mode);
-    let theme_watcher = ThemeWatcher::spawn(DEFAULT_CSS);
-    let media = Rc::new(MediaManager::new(initial_palette.clone()));
-    let worker = FsWorker::spawn();
-    let preview_worker = PreviewWorker::spawn();
+
+    let window_id = NEXT_WINDOW_ID.fetch_add(1, AtomicOrdering::Relaxed);
+    let wake_scheduled = Arc::new(AtomicBool::new(false));
+    let wake_flag = wake_scheduled.clone();
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if !wake_flag.swap(true, AtomicOrdering::AcqRel) {
+            let wake_reset = wake_flag.clone();
+            glib::MainContext::default().invoke(move || {
+                wake_reset.store(false, AtomicOrdering::Release);
+                WAKE_HANDLERS.with(|handlers| {
+                    let handler = handlers.borrow().get(&window_id).cloned();
+                    if let Some(handler) = handler {
+                        handler();
+                    }
+                });
+            });
+        }
+    });
+
+    let theme_watcher = ThemeWatcher::spawn_with_notifier(DEFAULT_CSS, wake.clone());
+    let media = Rc::new(MediaManager::new(initial_palette.clone(), wake.clone()));
+    let worker = FsWorker::spawn_with_notifier(wake.clone());
+    let preview_worker = PreviewWorker::spawn_with_notifier(wake);
 
     let header = HeaderBar::new();
     header.add_css_class("nixfile-header");
@@ -673,6 +704,7 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
         visible_entries: RefCell::new(Vec::new()),
         filter_query: RefCell::new(String::new()),
         clipboard: RefCell::new(None),
+        pinned_paths: RefCell::new(HashSet::new()),
         prompt_mode: RefCell::new(None),
     });
 
@@ -695,31 +727,38 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     let ctrl_close = controller.clone();
     window.connect_close_request(move |_| {
         closed_flag.set(true);
+        WAKE_HANDLERS.with(|handlers| {
+            handlers.borrow_mut().remove(&window_id);
+        });
         ctrl_close.preview_panel.stop_media();
         ctrl_close.file_view.unparent_popover();
         glib::Propagation::Proceed
     });
 
-    let ctrl_poll = controller.clone();
-    let closed_poll = closed;
-    glib::timeout_add_local(Duration::from_millis(25), move || {
-        if closed_poll.get() {
-            return glib::ControlFlow::Break;
+    let ctrl_wake = controller.clone();
+    let closed_wake = closed;
+    let wake_handler: WakeHandler = Rc::new(move || {
+        if closed_wake.get() {
+            return;
         }
-        ctrl_poll.poll_workers();
+        ctrl_wake.poll_workers();
         if let Some(new_css) = theme_watcher.try_recv_latest() {
             css_provider.load_from_string(&new_css);
             let palette = load_palette();
             apply_icon_theme(&palette.mode);
-            ctrl_poll.media.update_palette(palette.clone());
-            ctrl_poll.sidebar.refresh_icons();
-            ctrl_poll.file_view.refresh_icons();
-            ctrl_poll.preview_panel.refresh_icon();
-            ctrl_poll.terminal_panel.apply_palette(&palette);
+            ctrl_wake.media.update_palette(palette.clone());
+            ctrl_wake.sidebar.refresh_icons();
+            ctrl_wake.file_view.refresh_icons();
+            ctrl_wake.preview_panel.refresh_icon();
+            ctrl_wake.terminal_panel.apply_palette(&palette);
         }
-        glib::ControlFlow::Continue
     });
+    WAKE_HANDLERS.with(|handlers| {
+        handlers.borrow_mut().insert(window_id, wake_handler.clone());
+    });
+    wake_handler();
 
+    controller.request_places_refresh();
     controller.navigate_to(config.start_dir.clone(), true);
     window.present();
     controller.file_view.focus_view();
@@ -1663,7 +1702,7 @@ impl WindowController {
                 if let Some(entry) = self.file_view.selected_entries().into_iter().next()
                     && entry.is_dir
                 {
-                    if is_pinned_folder(&entry.path) {
+                    if self.pinned_paths.borrow().contains(&entry.path) {
                         self.unpin_sidebar_folder(&entry.path);
                     } else {
                         self.pin_sidebar_folder(&entry.path);
@@ -1694,7 +1733,7 @@ impl WindowController {
             }
             FileAction::Refresh => {
                 self.media.clear_image_cache();
-                self.sidebar.refresh();
+                self.request_places_refresh();
                 let active_global_search = self.search_scope.get() != SearchScope::CurrentDir
                     && !self.filter_query.borrow().trim().is_empty();
                 if active_global_search {
@@ -1707,10 +1746,16 @@ impl WindowController {
         }
     }
 
+    fn request_places_refresh(&self) {
+        if let Err(err) = self.worker.send(FsRequest::ListPlaces) {
+            self.set_status_message(&err, true);
+        }
+    }
+
     fn pin_sidebar_folder(&self, dir: &Path) {
         match pin_folder(dir) {
             Ok(true) => {
-                self.sidebar.refresh();
+                self.request_places_refresh();
                 self.set_status_message("Carpeta anclada en la barra lateral", false);
             }
             Ok(false) => {
@@ -1723,7 +1768,7 @@ impl WindowController {
     fn unpin_sidebar_folder(&self, dir: &Path) {
         match unpin_folder(dir) {
             Ok(true) => {
-                self.sidebar.refresh();
+                self.request_places_refresh();
                 self.set_status_message("Carpeta desanclada", false);
             }
             Ok(false) => {}
@@ -1855,7 +1900,6 @@ impl WindowController {
             match resp {
                 FsResponse::DirListed {
                     request_id,
-                    dir: _,
                     entries,
                 } => {
                     if request_id != self.active_request_id.get() {
@@ -1906,8 +1950,17 @@ impl WindowController {
                         false,
                     );
                 }
+                FsResponse::PlacesListed { places } => {
+                    let pinned: HashSet<PathBuf> = places
+                        .iter()
+                        .filter(|place| place.kind == PlaceKind::Pinned)
+                        .map(|place| place.path.clone())
+                        .collect();
+                    *self.pinned_paths.borrow_mut() = pinned.clone();
+                    self.file_view.set_pinned_paths(pinned);
+                    self.sidebar.apply_places(places);
+                }
                 FsResponse::OpFinished {
-                    action: _,
                     refresh_dir,
                     result,
                 } => {

@@ -3,6 +3,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
@@ -156,8 +157,16 @@ pub struct ThemeWatcher {
 }
 
 impl ThemeWatcher {
+    #[cfg(test)]
     pub fn spawn(default_css: &'static str) -> Self {
-        let receiver = spawn_theme_watcher(default_css);
+        Self::spawn_with_notifier(default_css, Arc::new(|| {}))
+    }
+
+    pub fn spawn_with_notifier(
+        default_css: &'static str,
+        on_ready: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let receiver = spawn_theme_watcher_with_notifier(default_css, on_ready);
         Self { receiver }
     }
 
@@ -170,21 +179,33 @@ impl ThemeWatcher {
     }
 }
 
-pub fn spawn_theme_watcher(default_css: impl Into<String>) -> Receiver<String> {
+fn spawn_theme_watcher_with_notifier(
+    default_css: impl Into<String>,
+    on_ready: Arc<dyn Fn() + Send + Sync>,
+) -> Receiver<String> {
     let (sender, receiver) = mpsc::channel();
     let default_css = default_css.into();
     let _ = sender.send(load_combined_css(&default_css));
-    spawn_theme_thread(default_css, sender);
+    on_ready();
+    spawn_theme_thread(default_css, sender, on_ready);
     receiver
 }
 
-fn spawn_theme_thread(default_css: String, sender: mpsc::Sender<String>) {
+fn spawn_theme_thread(
+    default_css: String,
+    sender: mpsc::Sender<String>,
+    on_ready: Arc<dyn Fn() + Send + Sync>,
+) {
     let _ = thread::Builder::new()
         .name("nixfile-theme-watcher".to_string())
-        .spawn(move || watch_theme_files(default_css, sender));
+        .spawn(move || watch_theme_files(default_css, sender, on_ready));
 }
 
-fn watch_theme_files(default_css: String, sender: mpsc::Sender<String>) {
+fn watch_theme_files(
+    default_css: String,
+    sender: mpsc::Sender<String>,
+    on_ready: Arc<dyn Fn() + Send + Sync>,
+) {
     let scheme_path = caelestia_scheme_path();
     let user_css_path = user_css_path();
     let watched_files = [scheme_path.as_deref(), user_css_path.as_deref()];
@@ -229,6 +250,7 @@ fn watch_theme_files(default_css: String, sender: mpsc::Sender<String>) {
         if sender.send(load_combined_css(&default_css)).is_err() {
             break;
         }
+        on_ready();
     }
 }
 

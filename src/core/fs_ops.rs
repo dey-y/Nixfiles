@@ -1,9 +1,11 @@
+use crate::core::places::{Place, list_places};
 use std::cmp::Ordering;
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -77,13 +79,13 @@ pub enum FsRequest {
     OpenTerminal {
         dir: PathBuf,
     },
+    ListPlaces,
 }
 
 #[derive(Debug, Clone)]
 pub enum FsResponse {
     DirListed {
         request_id: u64,
-        dir: PathBuf,
         entries: Result<Vec<FileEntry>, String>,
     },
     SearchFinished {
@@ -93,8 +95,10 @@ pub enum FsResponse {
         entries: Vec<FileEntry>,
         truncated: bool,
     },
+    PlacesListed {
+        places: Vec<Place>,
+    },
     OpFinished {
-        action: String,
         refresh_dir: Option<PathBuf>,
         result: Result<String, String>,
     },
@@ -111,6 +115,10 @@ pub struct FsWorker {
 
 impl FsWorker {
     pub fn spawn() -> Self {
+        Self::spawn_with_notifier(Arc::new(|| {}))
+    }
+
+    pub fn spawn_with_notifier(on_ready: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (request_tx, request_rx) = mpsc::channel::<FsRequest>();
         let (response_tx, response_rx) = mpsc::channel::<FsResponse>();
 
@@ -132,6 +140,7 @@ impl FsWorker {
                             if response_tx.send(response).is_err() {
                                 break;
                             }
+                            on_ready();
                         }
                         WorkerOutcome::Cancelled(next_request) => {
                             pending_request = Some(next_request);
@@ -159,21 +168,7 @@ impl FsWorker {
     }
 
     pub fn try_recv(&self) -> Option<FsResponse> {
-        self.response_rx.try_recv().ok().inspect(|response| {
-            // Keep the response fields part of the consumed worker contract;
-            // GTK may choose to use them for request correlation/status later.
-            match &response {
-                FsResponse::DirListed { dir, .. } => {
-                    let _ = dir;
-                }
-                FsResponse::SearchFinished { root, .. } => {
-                    let _ = root;
-                }
-                FsResponse::OpFinished { action, .. } => {
-                    let _ = action;
-                }
-            }
-        })
+        self.response_rx.try_recv().ok()
     }
 }
 
@@ -310,7 +305,6 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
             sort_order,
         } => WorkerOutcome::Response(FsResponse::DirListed {
             request_id,
-            dir: dir.clone(),
             entries: if sort_field == SortField::Name && sort_order == SortOrder::Asc {
                 list_directory(&dir, show_hidden)
             } else {
@@ -339,7 +333,6 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
             let result = transfer_paths(&sources, &dest_dir, mode)
                 .map(|targets| format!("{} elemento(s) transferido(s)", targets.len()));
             WorkerOutcome::Response(FsResponse::OpFinished {
-                action: "transfer".to_string(),
                 refresh_dir: Some(dest_dir),
                 result,
             })
@@ -349,7 +342,6 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
             let result =
                 rename_path(&from, &new_name).map(|to| format!("Renombrado a {}", to.display()));
             WorkerOutcome::Response(FsResponse::OpFinished {
-                action: "rename".to_string(),
                 refresh_dir,
                 result,
             })
@@ -358,7 +350,6 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
             let result = create_directory(&parent, &name)
                 .map(|path| format!("Carpeta creada: {}", path.display()));
             WorkerOutcome::Response(FsResponse::OpFinished {
-                action: "create_dir".to_string(),
                 refresh_dir: Some(parent),
                 result,
             })
@@ -371,7 +362,6 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
             let result = trash_paths(&paths)
                 .map(|()| format!("{} elemento(s) enviados a la papelera", paths.len()));
             WorkerOutcome::Response(FsResponse::OpFinished {
-                action: "trash".to_string(),
                 refresh_dir,
                 result,
             })
@@ -379,7 +369,6 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
         FsRequest::OpenExternal { path } => {
             let result = open_external(&path).map(|()| format!("Abriendo {}", path.display()));
             WorkerOutcome::Response(FsResponse::OpFinished {
-                action: "open_external".to_string(),
                 refresh_dir: None,
                 result,
             })
@@ -388,11 +377,13 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
             let result =
                 open_terminal(&dir).map(|()| format!("Terminal abierta en {}", dir.display()));
             WorkerOutcome::Response(FsResponse::OpFinished {
-                action: "open_terminal".to_string(),
                 refresh_dir: None,
                 result,
             })
         }
+        FsRequest::ListPlaces => WorkerOutcome::Response(FsResponse::PlacesListed {
+            places: list_places(),
+        }),
     }
 }
 
@@ -1362,5 +1353,35 @@ mod tests {
     fn skips_invalid_passwd_lines_and_empty_shells() {
         let passwd = "broken\nempty:x:1000:1000::/home/empty:\n# comment\n";
         assert_eq!(parse_passwd_shell(passwd, "empty"), None);
+    }
+
+    #[test]
+    fn worker_lists_places_and_triggers_notifier() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let notified = Arc::new(AtomicUsize::new(0));
+        let notified_clone = notified.clone();
+        let worker = FsWorker::spawn_with_notifier(Arc::new(move || {
+            notified_clone.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        worker.send(FsRequest::ListPlaces).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let response = loop {
+            if let Some(resp) = worker.try_recv() {
+                break resp;
+            }
+            assert!(Instant::now() < deadline, "ListPlaces timed out");
+            thread::sleep(Duration::from_millis(5));
+        };
+
+        match response {
+            FsResponse::PlacesListed { places } => {
+                assert!(places.iter().any(|place| place.path == Path::new("/")));
+            }
+            other => panic!("respuesta inesperada: {other:?}"),
+        }
+        assert!(notified.load(Ordering::SeqCst) >= 1);
     }
 }

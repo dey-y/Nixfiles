@@ -1,6 +1,6 @@
 use crate::core::fs_ops::TransferMode;
 use crate::core::icons::outline_icon_for_place;
-use crate::core::places::{Place, PlaceKind, list_places};
+use crate::core::places::{Place, PlaceKind};
 use crate::ui::media::MediaManager;
 use gtk4::prelude::*;
 use gtk4::{
@@ -59,7 +59,7 @@ impl SidebarView {
         let on_pin: OnPinFolder = Rc::new(on_pin);
         attach_sidebar_pin_drop(&container, on_pin.clone());
 
-        let view = Rc::new(Self {
+        Rc::new(Self {
             root,
             container,
             media,
@@ -69,9 +69,7 @@ impl SidebarView {
             on_drop: Rc::new(on_drop),
             on_pin,
             on_unpin: Rc::new(on_unpin),
-        });
-        view.refresh();
-        view
+        })
     }
 
     pub fn widget(&self) -> &ScrolledWindow {
@@ -88,13 +86,12 @@ impl SidebarView {
         }
     }
 
-    pub fn refresh(&self) {
+    pub fn apply_places(&self, places: Vec<Place>) {
         while let Some(child) = self.container.first_child() {
             self.container.remove(&child);
         }
         self.rows.borrow_mut().clear();
 
-        let places = list_places();
         let mut favorites = Vec::new();
         let mut pinned = Vec::new();
         let mut drives = Vec::new();

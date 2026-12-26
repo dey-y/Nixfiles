@@ -3,15 +3,21 @@ use crate::core::preview::{generate_video_thumbnail, is_video_path};
 use crate::core::theme::ThemePalette;
 use gtk4::prelude::*;
 use gtk4::{ContentFit, Image, Picture, Stack, gdk, gdk_pixbuf, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::SystemTime;
 
 const MAX_THUMB_CACHE: usize = 240;
 const MAX_PREVIEW_CACHE: usize = 32;
+
+struct CacheEntry {
+    texture: gdk::Texture,
+    last_used: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImageSize {
@@ -61,26 +67,46 @@ type ThumbWaiter = (glib::WeakRef<Stack>, glib::WeakRef<Picture>);
 pub struct MediaManager {
     palette: RefCell<ThemePalette>,
     outline_cache: RefCell<HashMap<(OutlineIconKind, u32), gdk::Texture>>,
-    image_cache: RefCell<HashMap<CacheKey, gdk::Texture>>,
+    thumb_cache: RefCell<HashMap<CacheKey, CacheEntry>>,
+    preview_cache: RefCell<HashMap<CacheKey, CacheEntry>>,
+    access_tick: Cell<u64>,
     in_flight: RefCell<HashSet<CacheKey>>,
     thumb_waiters: RefCell<HashMap<PathBuf, Vec<ThumbWaiter>>>,
-    tx: Sender<DecodeRequest>,
+    image_tx: Sender<DecodeRequest>,
+    video_tx: Sender<DecodeRequest>,
     rx: Receiver<DecodedImage>,
 }
 
 impl MediaManager {
-    pub fn new(palette: ThemePalette) -> Self {
-        let (tx, req_rx) = mpsc::channel::<DecodeRequest>();
+    pub fn new(palette: ThemePalette, on_ready: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let (image_tx, image_rx) = mpsc::channel::<DecodeRequest>();
+        let (video_tx, video_rx) = mpsc::channel::<DecodeRequest>();
         let (res_tx, rx) = mpsc::channel::<DecodedImage>();
 
+        let res_tx_img = res_tx.clone();
+        let notify_img = on_ready.clone();
         let _ = thread::Builder::new()
-            .name("nixfile-media-worker".to_string())
+            .name("nixfile-media-image-worker".to_string())
             .spawn(move || {
-                while let Ok(req) = req_rx.recv() {
-                    if let Some(decoded) = decode_image(&req.key)
-                        && res_tx.send(decoded).is_err()
-                    {
-                        break;
+                while let Ok(req) = image_rx.recv() {
+                    if let Some(decoded) = decode_image(&req.key) {
+                        if res_tx_img.send(decoded).is_err() {
+                            break;
+                        }
+                        notify_img();
+                    }
+                }
+            });
+
+        let _ = thread::Builder::new()
+            .name("nixfile-media-video-worker".to_string())
+            .spawn(move || {
+                while let Ok(req) = video_rx.recv() {
+                    if let Some(decoded) = decode_image(&req.key) {
+                        if res_tx.send(decoded).is_err() {
+                            break;
+                        }
+                        on_ready();
                     }
                 }
             });
@@ -88,12 +114,21 @@ impl MediaManager {
         Self {
             palette: RefCell::new(palette),
             outline_cache: RefCell::new(HashMap::new()),
-            image_cache: RefCell::new(HashMap::new()),
+            thumb_cache: RefCell::new(HashMap::new()),
+            preview_cache: RefCell::new(HashMap::new()),
+            access_tick: Cell::new(0),
             in_flight: RefCell::new(HashSet::new()),
             thumb_waiters: RefCell::new(HashMap::new()),
-            tx,
+            image_tx,
+            video_tx,
             rx,
         }
+    }
+
+    fn next_tick(&self) -> u64 {
+        let next = self.access_tick.get().wrapping_add(1);
+        self.access_tick.set(next);
+        next
     }
 
     pub fn update_palette(&self, palette: ThemePalette) {
@@ -102,7 +137,8 @@ impl MediaManager {
     }
 
     pub fn clear_image_cache(&self) {
-        self.image_cache.borrow_mut().clear();
+        self.thumb_cache.borrow_mut().clear();
+        self.preview_cache.borrow_mut().clear();
     }
 
     pub fn outline_icon(&self, kind: OutlineIconKind, pixel_size: i32) -> Option<gdk::Texture> {
@@ -145,7 +181,16 @@ impl MediaManager {
             modified,
             size,
         };
-        self.image_cache.borrow().get(&key).cloned()
+        let tick = self.next_tick();
+        let cache = match size {
+            ImageSize::Thumbnail => &self.thumb_cache,
+            ImageSize::Preview | ImageSize::Full => &self.preview_cache,
+        };
+        let mut cache = cache.borrow_mut();
+        cache.get_mut(&key).map(|entry| {
+            entry.last_used = tick;
+            entry.texture.clone()
+        })
     }
 
     pub fn request_image(
@@ -154,16 +199,22 @@ impl MediaManager {
         modified: Option<SystemTime>,
         size: ImageSize,
     ) -> Option<gdk::Texture> {
+        if let Some(tex) = self.cached_image(&path, modified, size) {
+            return Some(tex);
+        }
+        let is_video = is_video_path(&path);
         let key = CacheKey {
             path,
             modified,
             size,
         };
-        if let Some(tex) = self.image_cache.borrow().get(&key) {
-            return Some(tex.clone());
-        }
         if self.in_flight.borrow_mut().insert(key.clone()) {
-            let _ = self.tx.send(DecodeRequest { key });
+            let sender = if is_video {
+                &self.video_tx
+            } else {
+                &self.image_tx
+            };
+            let _ = sender.send(DecodeRequest { key });
         }
         None
     }
@@ -214,15 +265,22 @@ impl MediaManager {
             let texture: gdk::Texture = texture.upcast();
 
             {
-                let mut cache = self.image_cache.borrow_mut();
-                let limit = match decoded.key.size {
-                    ImageSize::Thumbnail => MAX_THUMB_CACHE,
-                    ImageSize::Preview | ImageSize::Full => MAX_PREVIEW_CACHE,
+                let tick = self.next_tick();
+                let (cache_cell, limit) = match decoded.key.size {
+                    ImageSize::Thumbnail => (&self.thumb_cache, MAX_THUMB_CACHE),
+                    ImageSize::Preview | ImageSize::Full => (&self.preview_cache, MAX_PREVIEW_CACHE),
                 };
-                if cache.len() >= limit {
-                    cache.retain(|k, _| k.size != decoded.key.size);
+                let mut cache = cache_cell.borrow_mut();
+                if cache.len() >= limit && !cache.contains_key(&decoded.key) {
+                    evict_lru_entries(&mut cache, (limit / 4).max(1));
                 }
-                cache.insert(decoded.key.clone(), texture.clone());
+                cache.insert(
+                    decoded.key.clone(),
+                    CacheEntry {
+                        texture: texture.clone(),
+                        last_used: tick,
+                    },
+                );
             }
 
             if decoded.key.size == ImageSize::Thumbnail
@@ -247,6 +305,17 @@ impl MediaManager {
             });
         }
         ready
+    }
+}
+
+fn evict_lru_entries(cache: &mut HashMap<CacheKey, CacheEntry>, count: usize) {
+    let mut keys_by_age: Vec<(u64, CacheKey)> = cache
+        .iter()
+        .map(|(key, entry)| (entry.last_used, key.clone()))
+        .collect();
+    keys_by_age.sort_by_key(|(last_used, _)| *last_used);
+    for (_, key) in keys_by_age.into_iter().take(count) {
+        cache.remove(&key);
     }
 }
 
