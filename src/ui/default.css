@@ -794,3 +794,132 @@ popover.nixfile-context-menu > contents {
   margin: 4px 6px;
   background-color: alpha(@nf_border, 0.5);
 }
+
+paned.nixfile-split-paned > separator {
+  min-width: 1px;
+  background-color: alpha(@nf_border, 0.38);
+}
+
+.nixfile-pane {
+  border-top: 2px solid transparent;
+  transition: opacity 160ms ease, border-color 160ms ease;
+}
+
+.nixfile-pane.is-active-pane {
+  border-top: 2px solid alpha(@nf_primary, 0.85);
+}
+
+.nixfile-pane.is-inactive-pane {
+  opacity: 0.86;
+}
+
+.nixfile-pane-header {
+  background-color: alpha(@nf_surface, 0.14);
+  border-bottom: 1px solid alpha(@nf_border, 0.22);
+  padding: 2px 8px;
+  min-height: 24px;
+}
+
+.nixfile-pane-path {
+  font-family: "JetBrainsMono Nerd Font", monospace;
+  font-size: 11px;
+  color: @nf_muted;
+}
+
+.nixfile-pane.is-active-pane .nixfile-pane-path {
+  color: @nf_text;
+  font-weight: 600;
+}
+
+.nixfile-pane-close-btn {
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0 3px;
+  color: @nf_muted;
+}
+
+.nixfile-pane-close-btn:hover {
+  background-color: alpha(@nf_surface_alt, 0.85);
+  color: @nf_text;
+}
+
+.nixfile-tab-bar {
+  background-color: alpha(@nf_surface, 0.10);
+  border-bottom: 1px solid alpha(@nf_border, 0.22);
+  padding: 3px 6px;
+  min-height: 28px;
+}
+
+.nixfile-tab-item {
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 0 2px 0 4px;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.nixfile-tab-item:hover {
+  background-color: alpha(@nf_surface_alt, 0.52);
+}
+
+.nixfile-tab-item.is-active {
+  background-color: alpha(@nf_primary, 0.16);
+  border-color: alpha(@nf_primary, 0.36);
+}
+
+.nixfile-tab-btn {
+  background: transparent;
+  border: none;
+  padding: 2px 6px;
+  min-height: 22px;
+  font-size: 12px;
+  font-weight: 500;
+  color: @nf_muted;
+}
+
+.nixfile-tab-item.is-active .nixfile-tab-btn {
+  color: @nf_text;
+  font-weight: 600;
+}
+
+.nixfile-tab-close {
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0 2px;
+  color: alpha(@nf_muted, 0.72);
+}
+
+.nixfile-tab-close:hover {
+  background-color: alpha(@nf_surface_alt, 0.9);
+  color: @nf_text;
+}
+
+.nixfile-tab-add {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0 4px;
+  margin-left: 2px;
+  color: @nf_muted;
+}
+
+.nixfile-tab-add:hover {
+  background-color: alpha(@nf_surface_alt, 0.75);
+  color: @nf_text;
+}
+
+.nixfile-place-btn.is-unmounted {
+  opacity: 0.78;
+}
+
+.nixfile-place-btn.is-unmounted:hover {
+  opacity: 1.0;
+}

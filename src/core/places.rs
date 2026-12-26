@@ -1,7 +1,13 @@
+use notify::{RecursiveMode, Watcher};
+use serde::Deserialize;
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +57,24 @@ pub struct Place {
     pub icon: &'static str,
     pub kind: PlaceKind,
     pub disk_usage: Option<DiskUsage>,
+    pub block_device: Option<PathBuf>,
+    pub is_mounted: bool,
+    pub total_bytes: Option<u64>,
+}
+
+impl Place {
+    pub fn folder(label: String, path: PathBuf, icon: &'static str, kind: PlaceKind) -> Self {
+        Self {
+            label,
+            path,
+            icon,
+            kind,
+            disk_usage: None,
+            block_device: None,
+            is_mounted: true,
+            total_bytes: None,
+        }
+    }
 }
 
 pub fn list_places() -> Vec<Place> {
@@ -61,13 +85,12 @@ pub fn list_places() -> Vec<Place> {
         push_place(
             &mut places,
             &mut seen,
-            Place {
-                label: "Inicio".to_string(),
-                path: home.clone(),
-                icon: "user-home",
-                kind: PlaceKind::Favorite,
-                disk_usage: None,
-            },
+            Place::folder(
+                "Inicio".to_string(),
+                home.clone(),
+                "user-home",
+                PlaceKind::Favorite,
+            ),
         );
 
         // Keep the first existing language variant and deduplicate paths (for
@@ -111,13 +134,12 @@ pub fn list_places() -> Vec<Place> {
                     push_place(
                         &mut places,
                         &mut seen,
-                        Place {
-                            label: (*label).to_string(),
+                        Place::folder(
+                            (*label).to_string(),
                             path,
                             icon,
-                            kind: PlaceKind::Favorite,
-                            disk_usage: None,
-                        },
+                            PlaceKind::Favorite,
+                        ),
                     );
                     break;
                 }
@@ -140,35 +162,34 @@ pub fn list_places() -> Vec<Place> {
                 push_place(
                     &mut places,
                     &mut seen,
-                    Place {
-                        label: label.to_string(),
-                        path,
-                        icon,
-                        kind: PlaceKind::Favorite,
-                        disk_usage: None,
-                    },
+                    Place::folder(label.to_string(), path, icon, PlaceKind::Favorite),
                 );
             }
         }
-
-        let run_media = PathBuf::from("/run/media").join(current_user(&home));
-        add_mount_children(&run_media, &mut places, &mut seen);
     }
 
     // The local filesystem is always a useful Drive, even when no removable
     // device is connected.  It is inserted before optional mounts so the
-    // sidebar's DISKOS section has a stable first entry.
+    // sidebar's DISCOS section has a stable first entry.
     push_place(
         &mut places,
         &mut seen,
-        Place {
-            label: "Raíz".to_string(),
-            path: PathBuf::from("/"),
-            icon: "drive-harddisk",
-            kind: PlaceKind::Drive,
-            disk_usage: None,
-        },
+        Place::folder(
+            "Raíz".to_string(),
+            PathBuf::from("/"),
+            "drive-harddisk",
+            PlaceKind::Drive,
+        ),
     );
+
+    // Removable / hotplug USB drives (both mounted and unmounted) come from
+    // `lsblk` first so mounted USBs keep their `block_device` for clean eject.
+    add_removable_block_devices(&mut places, &mut seen);
+
+    if let Some(home) = dirs::home_dir() {
+        let run_media = PathBuf::from("/run/media").join(current_user(&home));
+        add_mount_children(&run_media, &mut places, &mut seen);
+    }
 
     add_mount_children(Path::new("/mnt"), &mut places, &mut seen);
     add_pinned_places(&mut places, &mut seen);
@@ -412,7 +433,7 @@ fn stat_bytes(blocks: u128, block_size: u128) -> u64 {
     blocks.saturating_mul(block_size).min(u64::MAX as u128) as u64
 }
 
-fn format_bytes_compact(bytes: u64) -> String {
+pub fn format_bytes_compact(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     if bytes < 1024 {
         return format!("{bytes} B");
@@ -458,13 +479,7 @@ fn add_mount_children(root: &Path, places: &mut Vec<Place>, seen: &mut HashSet<P
         push_place(
             places,
             seen,
-            Place {
-                label,
-                path,
-                icon: "drive-harddisk",
-                kind: PlaceKind::Drive,
-                disk_usage: None,
-            },
+            Place::folder(label, path, "drive-harddisk", PlaceKind::Drive),
         );
     }
 }
@@ -496,13 +511,7 @@ fn add_pinned_places_from(
         push_place(
             places,
             seen,
-            Place {
-                label,
-                path,
-                icon: "folder",
-                kind: PlaceKind::Pinned,
-                disk_usage: None,
-            },
+            Place::folder(label, path, "folder", PlaceKind::Pinned),
         );
     }
 }
@@ -532,10 +541,372 @@ fn push_place(places: &mut Vec<Place>, seen: &mut HashSet<PathBuf>, mut place: P
     if !seen.insert(normalize_path(&place.path)) {
         return;
     }
-    if place.kind == PlaceKind::Drive {
+    if place.kind == PlaceKind::Drive && place.is_mounted {
         place.disk_usage = disk_usage_for_path(&place.path);
     }
     places.push(place);
+}
+
+#[derive(Debug, Deserialize)]
+struct LsblkOutput {
+    #[serde(default)]
+    blockdevices: Vec<LsblkDevice>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LsblkDevice {
+    name: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(rename = "type", default)]
+    dev_type: Option<String>,
+    #[serde(default)]
+    fstype: Option<String>,
+    #[serde(default)]
+    rm: bool,
+    #[serde(default)]
+    hotplug: bool,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    mountpoint: Option<String>,
+    #[serde(default)]
+    children: Vec<LsblkDevice>,
+}
+
+fn add_removable_block_devices(places: &mut Vec<Place>, seen: &mut HashSet<PathBuf>) {
+    let Ok(output) = Command::new("lsblk")
+        .args([
+            "-J",
+            "-b",
+            "-o",
+            "NAME,PATH,SIZE,TYPE,FSTYPE,RM,HOTPLUG,LABEL,MOUNTPOINT",
+        ])
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    for place in parse_lsblk_removable(&raw) {
+        push_place(places, seen, place);
+    }
+}
+
+fn parse_lsblk_removable(raw_json: &str) -> Vec<Place> {
+    let Ok(parsed) = serde_json::from_str::<LsblkOutput>(raw_json) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for dev in &parsed.blockdevices {
+        collect_removable_device(dev, dev.rm || dev.hotplug, &mut out);
+    }
+    out
+}
+
+fn collect_removable_device(dev: &LsblkDevice, parent_removable: bool, out: &mut Vec<Place>) {
+    let is_removable = parent_removable || dev.rm || dev.hotplug;
+    if !dev.children.is_empty() {
+        for child in &dev.children {
+            collect_removable_device(child, is_removable, out);
+        }
+        return;
+    }
+
+    if !is_removable {
+        return;
+    }
+    let Some(fstype) = dev.fstype.as_deref() else {
+        return;
+    };
+    if fstype.is_empty() || fstype.eq_ignore_ascii_case("swap") {
+        return;
+    }
+    if matches!(dev.dev_type.as_deref(), Some("loop" | "rom")) {
+        return;
+    }
+
+    let dev_path = dev
+        .path
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/dev/{}", dev.name)));
+    let mountpoint = dev
+        .mountpoint
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+        .map(PathBuf::from);
+    let is_mounted = mountpoint.is_some();
+
+    let label = dev
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            mountpoint
+                .as_ref()
+                .and_then(|m| m.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| match dev.size {
+            Some(bytes) if bytes > 0 => format!("USB ({})", format_bytes_compact(bytes)),
+            _ => dev.name.clone(),
+        });
+
+    out.push(Place {
+        label,
+        path: mountpoint.unwrap_or_else(|| dev_path.clone()),
+        icon: "drive-removable-media",
+        kind: PlaceKind::Drive,
+        disk_usage: None,
+        block_device: Some(dev_path),
+        is_mounted,
+        total_bytes: dev.size,
+    });
+}
+
+pub fn mount_block_device(device: &Path) -> Result<PathBuf, String> {
+    let output = Command::new("udisksctl")
+        .args(["mount", "-b"])
+        .arg(device)
+        .arg("--no-user-interaction")
+        .output()
+        .map_err(|err| format!("No se pudo ejecutar udisksctl: {err}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("No se pudo montar {}", device.display())
+        } else {
+            stderr
+        });
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Some(path) = parse_udisksctl_mount_output(&stdout) {
+        return Ok(path);
+    }
+
+    // Fallback: query lsblk for the newly mounted device path.
+    if let Ok(lsblk) = Command::new("lsblk")
+        .args(["-no", "MOUNTPOINT"])
+        .arg(device)
+        .output()
+        && lsblk.status.success()
+    {
+        let mp = String::from_utf8_lossy(&lsblk.stdout).trim().to_string();
+        if !mp.is_empty() {
+            return Ok(PathBuf::from(mp));
+        }
+    }
+
+    Err(format!(
+        "Dispositivo {} montado, pero no se pudo determinar el punto de montaje",
+        device.display()
+    ))
+}
+
+pub fn unmount_block_device(device: &Path) -> Result<String, String> {
+    let output = Command::new("udisksctl")
+        .args(["unmount", "-b"])
+        .arg(device)
+        .arg("--no-user-interaction")
+        .output()
+        .map_err(|err| format!("No se pudo ejecutar udisksctl: {err}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("No se pudo desmontar {}", device.display())
+        } else {
+            stderr
+        });
+    }
+
+    Ok(format!("Dispositivo desmontado: {}", device.display()))
+}
+
+fn parse_udisksctl_mount_output(stdout: &str) -> Option<PathBuf> {
+    let line = stdout.lines().find(|l| !l.trim().is_empty())?.trim();
+    let (_, rest) = line.split_once(" at ")?;
+    let trimmed = rest.trim().trim_end_matches('.');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
+/// Watches Linux mount table changes (`/proc/self/mountinfo`) via `poll(2)`
+/// (`POLLPRI | POLLERR`) AND `/dev/disk/by-uuid` via `notify` so both
+/// unmounted USB hotplugs and mount/unmount events wake the UI immediately
+/// with 0% idle CPU.
+pub struct MountWatcher {
+    changed: Arc<AtomicBool>,
+    stop_write_fd: Option<libc::c_int>,
+    handle: Option<JoinHandle<()>>,
+    _disk_watcher: Option<notify::RecommendedWatcher>,
+}
+
+impl MountWatcher {
+    pub fn spawn_with_notifier(on_change: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let changed = Arc::new(AtomicBool::new(false));
+        let disk_watcher = spawn_disk_hotplug_watcher(changed.clone(), on_change.clone());
+
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::io::AsRawFd;
+
+            let Ok(mut mountinfo) = File::open("/proc/self/mountinfo") else {
+                return Self {
+                    changed,
+                    stop_write_fd: None,
+                    handle: None,
+                    _disk_watcher: disk_watcher,
+                };
+            };
+
+            let mut pipe_fds = [0 as libc::c_int; 2];
+            if unsafe { libc::pipe(pipe_fds.as_mut_ptr()) } != 0 {
+                return Self {
+                    changed,
+                    stop_write_fd: None,
+                    handle: None,
+                    _disk_watcher: disk_watcher,
+                };
+            }
+            let read_fd = pipe_fds[0];
+            let write_fd = pipe_fds[1];
+
+            let changed_worker = changed.clone();
+            let handle = thread::Builder::new()
+                .name("nixfile-mounts".to_string())
+                .spawn(move || {
+                    let mut buf = Vec::with_capacity(4096);
+                    let _ = mountinfo.read_to_end(&mut buf);
+                    let mount_fd = mountinfo.as_raw_fd();
+
+                    loop {
+                        let mut fds = [
+                            libc::pollfd {
+                                fd: mount_fd,
+                                events: libc::POLLPRI | libc::POLLERR,
+                                revents: 0,
+                            },
+                            libc::pollfd {
+                                fd: read_fd,
+                                events: libc::POLLIN,
+                                revents: 0,
+                            },
+                        ];
+
+                        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+                        if rc < 0 {
+                            if std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+                                continue;
+                            }
+                            break;
+                        }
+
+                        if fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+                            break;
+                        }
+
+                        if fds[0].revents & (libc::POLLPRI | libc::POLLERR) != 0 {
+                            buf.clear();
+                            if mountinfo.seek(SeekFrom::Start(0)).is_ok() {
+                                let _ = mountinfo.read_to_end(&mut buf);
+                            }
+                            changed_worker.store(true, Ordering::Release);
+                            on_change();
+                        }
+                    }
+
+                    unsafe {
+                        libc::close(read_fd);
+                    }
+                })
+                .ok();
+
+            if handle.is_none() {
+                unsafe {
+                    libc::close(read_fd);
+                    libc::close(write_fd);
+                }
+                return Self {
+                    changed,
+                    stop_write_fd: None,
+                    handle: None,
+                    _disk_watcher: disk_watcher,
+                };
+            }
+
+            Self {
+                changed,
+                stop_write_fd: Some(write_fd),
+                handle,
+                _disk_watcher: disk_watcher,
+            }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = on_change;
+            Self {
+                changed,
+                stop_write_fd: None,
+                handle: None,
+                _disk_watcher: disk_watcher,
+            }
+        }
+    }
+
+    pub fn take_changed(&self) -> bool {
+        self.changed.swap(false, Ordering::AcqRel)
+    }
+}
+
+fn spawn_disk_hotplug_watcher(
+    changed: Arc<AtomicBool>,
+    on_change: Arc<dyn Fn() + Send + Sync>,
+) -> Option<notify::RecommendedWatcher> {
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if res.is_ok() {
+            changed.store(true, Ordering::Release);
+            on_change();
+        }
+    })
+    .ok()?;
+
+    let mut watched_any = false;
+    for dir in ["/dev/disk/by-uuid", "/dev/disk/by-id"] {
+        let path = Path::new(dir);
+        if path.is_dir() && watcher.watch(path, RecursiveMode::NonRecursive).is_ok() {
+            watched_any = true;
+        }
+    }
+    watched_any.then_some(watcher)
+}
+
+impl Drop for MountWatcher {
+    fn drop(&mut self) {
+        if let Some(fd) = self.stop_write_fd.take() {
+            let byte: u8 = 1;
+            unsafe {
+                let _ = libc::write(fd, (&byte as *const u8).cast(), 1);
+                libc::close(fd);
+            }
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -683,5 +1054,88 @@ mod tests {
         assert_eq!(places[0].kind, PlaceKind::Pinned);
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mount_watcher_spawns_and_shuts_down_cleanly() {
+        let watcher = MountWatcher::spawn_with_notifier(Arc::new(|| {}));
+        assert!(!watcher.take_changed());
+        drop(watcher);
+    }
+
+    #[test]
+    fn parses_unmounted_and_mounted_removable_usb_from_lsblk_json() {
+        let sample = r#"{
+            "blockdevices": [
+                {
+                    "name": "sda",
+                    "path": "/dev/sda",
+                    "size": 15728640000,
+                    "type": "disk",
+                    "fstype": null,
+                    "rm": true,
+                    "hotplug": true,
+                    "label": null,
+                    "mountpoint": null,
+                    "children": [
+                        {
+                            "name": "sda1",
+                            "path": "/dev/sda1",
+                            "size": 15727558656,
+                            "type": "part",
+                            "fstype": "exfat",
+                            "rm": true,
+                            "hotplug": true,
+                            "label": "dey",
+                            "mountpoint": null
+                        }
+                    ]
+                },
+                {
+                    "name": "nvme0n1",
+                    "path": "/dev/nvme0n1",
+                    "size": 512110190592,
+                    "type": "disk",
+                    "fstype": null,
+                    "rm": false,
+                    "hotplug": false,
+                    "label": null,
+                    "mountpoint": null,
+                    "children": [
+                        {
+                            "name": "nvme0n1p2",
+                            "path": "/dev/nvme0n1p2",
+                            "size": 511034314752,
+                            "type": "part",
+                            "fstype": "ext4",
+                            "rm": false,
+                            "hotplug": false,
+                            "label": "root",
+                            "mountpoint": "/"
+                        }
+                    ]
+                }
+            ]
+        }"#;
+
+        let drives = parse_lsblk_removable(sample);
+        assert_eq!(drives.len(), 1);
+        assert_eq!(drives[0].label, "dey");
+        assert_eq!(drives[0].path, PathBuf::from("/dev/sda1"));
+        assert_eq!(drives[0].block_device, Some(PathBuf::from("/dev/sda1")));
+        assert!(!drives[0].is_mounted);
+        assert_eq!(drives[0].total_bytes, Some(15727558656));
+    }
+
+    #[test]
+    fn parses_udisksctl_mount_output_with_or_without_trailing_dot() {
+        assert_eq!(
+            parse_udisksctl_mount_output("Mounted /dev/sda1 at /run/media/dey/dey.\n"),
+            Some(PathBuf::from("/run/media/dey/dey"))
+        );
+        assert_eq!(
+            parse_udisksctl_mount_output("Mounted /dev/sdb1 at /run/media/dey/MI USB"),
+            Some(PathBuf::from("/run/media/dey/MI USB"))
+        );
     }
 }

@@ -86,6 +86,7 @@ impl GridDensity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileAction {
     Open,
+    OpenInNewTab,
     Copy,
     Cut,
     Paste,
@@ -121,6 +122,7 @@ struct MenuSpec {
 }
 
 type OnDropFiles = Rc<dyn Fn(Vec<PathBuf>, PathBuf, TransferMode)>;
+type OnOpenNewTab = Rc<dyn Fn(PathBuf)>;
 
 pub struct FileView {
     root: GtkBox,
@@ -154,11 +156,13 @@ impl FileView {
         on_sort_clicked: impl Fn(SortField) + 'static,
         on_action: impl Fn(FileAction) + 'static,
         on_drop: impl Fn(Vec<PathBuf>, PathBuf, TransferMode) + 'static,
+        on_open_new_tab: impl Fn(PathBuf) + 'static,
         can_paste: impl Fn() -> bool + 'static,
     ) -> Rc<Self> {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = MultiSelection::new(Some(store.clone()));
         let on_drop: OnDropFiles = Rc::new(on_drop);
+        let on_open_new_tab: OnOpenNewTab = Rc::new(on_open_new_tab);
         let grid_density = Rc::new(Cell::new(GridDensity::Compact));
 
         let grid_factory = build_grid_factory(
@@ -167,6 +171,7 @@ impl FileView {
             selection.clone(),
             grid_density.clone(),
             on_drop.clone(),
+            on_open_new_tab.clone(),
         );
         let grid_view = GridView::new(Some(selection.clone()), Some(grid_factory));
         grid_view.set_single_click_activate(false);
@@ -183,8 +188,13 @@ impl FileView {
             .child(&grid_view)
             .build();
 
-        let list_factory =
-            build_list_factory(media, store.clone(), selection.clone(), on_drop.clone());
+        let list_factory = build_list_factory(
+            media,
+            store.clone(),
+            selection.clone(),
+            on_drop.clone(),
+            on_open_new_tab,
+        );
         let list_view = ListView::new(Some(selection.clone()), Some(list_factory));
         list_view.set_single_click_activate(false);
         list_view.set_enable_rubberband(true);
@@ -482,6 +492,9 @@ impl FileView {
                 && (!item.dir_only || single_dir)
                 && (!item.requires_paste || has_paste_data);
             item.button.set_sensitive(enabled);
+            if item.action == FileAction::OpenInNewTab {
+                item.button.set_visible(single_dir);
+            }
             if item.action == FileAction::TogglePin {
                 item.button.set_visible(single_dir);
                 if single_dir {
@@ -507,6 +520,7 @@ fn build_grid_factory(
     selection: MultiSelection,
     density: Rc<Cell<GridDensity>>,
     on_drop: OnDropFiles,
+    on_open_new_tab: OnOpenNewTab,
 ) -> SignalListItemFactory {
     let factory = SignalListItemFactory::new();
     let media_setup = media.clone();
@@ -575,6 +589,7 @@ fn build_grid_factory(
             store.clone(),
             selection.clone(),
             on_drop.clone(),
+            on_open_new_tab.clone(),
         );
         item.set_child(Some(&tile));
     });
@@ -647,6 +662,7 @@ fn build_list_factory(
     store: gio::ListStore,
     selection: MultiSelection,
     on_drop: OnDropFiles,
+    on_open_new_tab: OnOpenNewTab,
 ) -> SignalListItemFactory {
     let factory = SignalListItemFactory::new();
     let media_setup = media.clone();
@@ -705,6 +721,7 @@ fn build_list_factory(
             store.clone(),
             selection.clone(),
             on_drop.clone(),
+            on_open_new_tab.clone(),
         );
         item.set_child(Some(&row));
     });
@@ -758,7 +775,25 @@ fn attach_item_dnd(
     store: gio::ListStore,
     selection: MultiSelection,
     on_drop: OnDropFiles,
+    on_open_new_tab: OnOpenNewTab,
 ) {
+    let middle_click = GestureClick::builder().button(2).build();
+    let item_mid = list_item.downgrade();
+    middle_click.connect_released(move |_, _, _, _| {
+        let Some(entry) = item_mid
+            .upgrade()
+            .and_then(|it| it.item())
+            .and_downcast::<glib::BoxedAnyObject>()
+            .map(|b| b.borrow::<FileEntry>().clone())
+        else {
+            return;
+        };
+        if entry.is_dir {
+            on_open_new_tab(entry.path);
+        }
+    });
+    widget.add_controller(middle_click);
+
     let drag_source = DragSource::builder()
         .actions(gdk::DragAction::MOVE | gdk::DragAction::COPY)
         .build();
@@ -953,6 +988,15 @@ fn build_context_menu(
             req_sel: true,
             single_only: true,
             dir_only: false,
+            req_paste: false,
+        }),
+        Some(MenuSpec {
+            title: "Abrir en nueva pestaña",
+            shortcut: "",
+            action: FileAction::OpenInNewTab,
+            req_sel: true,
+            single_only: true,
+            dir_only: true,
             req_paste: false,
         }),
         None,

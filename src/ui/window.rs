@@ -4,8 +4,9 @@ use crate::core::fs_ops::{
     parse_uri_list, paths_to_uri_list, sort_entries, write_picker_output,
 };
 use crate::core::icons::icon_theme_for_mode;
-use crate::core::places::{PlaceKind, pin_folder, unpin_folder};
+use crate::core::places::{MountWatcher, PlaceKind, pin_folder, unpin_folder};
 use crate::core::preview::{PreviewRequest, PreviewResponse, PreviewWorker, is_image_path};
+use crate::core::tabs::{PaneId, WorkspaceTabs, tab_title_for_path};
 use crate::core::theme::{ThemeWatcher, load_combined_css, load_palette};
 use crate::ui::file_view::{FileAction, FileView, GridDensity, ViewMode};
 use crate::ui::image_viewer::ImageViewer;
@@ -17,8 +18,8 @@ use crate::ui::terminal_panel::TerminalPanel;
 use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, Entry,
-    EventControllerKey, EventControllerScroll, EventControllerScrollFlags, HeaderBar, Label,
-    Orientation, Overlay, Paned, PropagationPhase, Revealer, RevealerTransitionType,
+    EventControllerKey, EventControllerScroll, EventControllerScrollFlags, GestureClick, HeaderBar,
+    Label, Orientation, Overlay, Paned, PropagationPhase, Revealer, RevealerTransitionType,
     STYLE_PROVIDER_PRIORITY_APPLICATION, SearchEntry, Separator, Stack, ToggleButton, gdk, gio,
     glib,
 };
@@ -66,6 +67,18 @@ struct ActionToolbar {
     sort_btn: Button,
 }
 
+struct PaneView {
+    pane_id: PaneId,
+    root: GtkBox,
+    pane_header: GtkBox,
+    pane_path_label: Label,
+    tab_bar: GtkBox,
+    file_view: Rc<FileView>,
+    active_request_id: Cell<u64>,
+    all_entries: RefCell<Vec<FileEntry>>,
+    visible_entries: RefCell<Vec<FileEntry>>,
+}
+
 struct WindowController {
     window: ApplicationWindow,
     config: LaunchConfig,
@@ -73,7 +86,10 @@ struct WindowController {
     preview_worker: PreviewWorker,
     media: Rc<MediaManager>,
     sidebar: Rc<SidebarView>,
-    file_view: Rc<FileView>,
+    pane_paned: Paned,
+    primary_pane: PaneView,
+    secondary_pane: PaneView,
+    workspace: RefCell<WorkspaceTabs>,
     preview_panel: Rc<PreviewPanel>,
     terminal_panel: Rc<TerminalPanel>,
     right_preview_slot: GtkBox,
@@ -89,6 +105,7 @@ struct WindowController {
     path_entry: Entry,
     grid_btn: ToggleButton,
     list_btn: ToggleButton,
+    split_btn: ToggleButton,
     inspector_btn: ToggleButton,
     filter_btn: ToggleButton,
     filter_entry: SearchEntry,
@@ -100,20 +117,15 @@ struct WindowController {
     prompt_entry: Entry,
     status_count_label: Label,
     status_msg_label: Label,
-    current_dir: RefCell<PathBuf>,
-    history: RefCell<Vec<PathBuf>>,
-    history_index: Cell<usize>,
     show_hidden: Cell<bool>,
     sort_field: Cell<SortField>,
     sort_order: Cell<SortOrder>,
-    active_request_id: Cell<u64>,
+    next_list_request_id: Cell<u64>,
     search_request_id: Cell<u64>,
     search_generation: Cell<u64>,
     search_scope: Cell<SearchScope>,
     preview_request_id: Cell<u64>,
     inspector_pinned_off: Cell<bool>,
-    all_entries: RefCell<Vec<FileEntry>>,
-    visible_entries: RefCell<Vec<FileEntry>>,
     filter_query: RefCell<String>,
     clipboard: RefCell<Option<(TransferMode, Vec<PathBuf>)>>,
     pinned_paths: RefCell<HashSet<PathBuf>>,
@@ -188,6 +200,7 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     });
 
     let theme_watcher = ThemeWatcher::spawn_with_notifier(DEFAULT_CSS, wake.clone());
+    let mount_watcher = MountWatcher::spawn_with_notifier(wake.clone());
     let media = Rc::new(MediaManager::new(initial_palette.clone(), wake.clone()));
     let worker = FsWorker::spawn_with_notifier(wake.clone());
     let preview_worker = PreviewWorker::spawn_with_notifier(wake);
@@ -312,6 +325,11 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     view_switch.append(&list_btn);
     actions_box.append(&view_switch);
 
+    let split_btn = ToggleButton::new();
+    split_btn.set_icon_name("view-dual-symbolic");
+    split_btn.set_tooltip_text(Some("Vista dividida (F3)"));
+    split_btn.add_css_class("nixfile-icon-btn");
+
     let inspector_btn = ToggleButton::new();
     inspector_btn.set_icon_name("sidebar-show-right-symbolic");
     inspector_btn.set_tooltip_text(Some("Panel de vista previa (Ctrl+I)"));
@@ -322,6 +340,7 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     filter_btn.set_tooltip_text(Some("Filtrar carpeta (Ctrl+F o /)"));
     filter_btn.add_css_class("nixfile-icon-btn");
 
+    actions_box.append(&split_btn);
     actions_box.append(&inspector_btn);
     actions_box.append(&filter_btn);
     header.pack_end(&actions_box);
@@ -458,6 +477,8 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     let slot_sb_drop = controller_slot.clone();
     let slot_sb_pin = controller_slot.clone();
     let slot_sb_unpin = controller_slot.clone();
+    let slot_sb_mount = controller_slot.clone();
+    let slot_sb_unmount = controller_slot.clone();
     let sidebar = SidebarView::new(
         media.clone(),
         move |path| {
@@ -480,48 +501,29 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
                 ctrl.unpin_sidebar_folder(&dir);
             }
         },
+        move |device| {
+            if let Some(ctrl) = slot_sb_mount.borrow().as_ref() {
+                ctrl.mount_device(device);
+            }
+        },
+        move |device| {
+            if let Some(ctrl) = slot_sb_unmount.borrow().as_ref() {
+                ctrl.unmount_device(device);
+            }
+        },
     );
 
-    let slot_act = controller_slot.clone();
-    let slot_sel = controller_slot.clone();
-    let slot_sort = controller_slot.clone();
-    let slot_action = controller_slot.clone();
-    let slot_drop = controller_slot.clone();
-    let slot_paste = controller_slot.clone();
-    let file_view = FileView::new(
+    let primary_pane = build_pane_view(
+        PaneId::Primary,
         media.clone(),
         config.start_dir.clone(),
-        move |entry| {
-            if let Some(ctrl) = slot_act.borrow().as_ref() {
-                ctrl.activate_entry(entry);
-            }
-        },
-        move |entries| {
-            if let Some(ctrl) = slot_sel.borrow().as_ref() {
-                ctrl.on_selection_changed(entries);
-            }
-        },
-        move |field| {
-            if let Some(ctrl) = slot_sort.borrow().as_ref() {
-                ctrl.toggle_sort(field);
-            }
-        },
-        move |action| {
-            if let Some(ctrl) = slot_action.borrow().as_ref() {
-                ctrl.dispatch_action(action);
-            }
-        },
-        move |sources, dest, mode| {
-            if let Some(ctrl) = slot_drop.borrow().as_ref() {
-                ctrl.handle_drop(sources, dest, mode);
-            }
-        },
-        move || {
-            slot_paste
-                .borrow()
-                .as_ref()
-                .is_some_and(|ctrl| ctrl.can_paste())
-        },
+        controller_slot.clone(),
+    );
+    let secondary_pane = build_pane_view(
+        PaneId::Secondary,
+        media.clone(),
+        config.start_dir.clone(),
+        controller_slot.clone(),
     );
 
     let slot_prev_open = controller_slot.clone();
@@ -602,10 +604,21 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     right_preview_slot.set_vexpand(true);
     right_preview_slot.append(preview_panel.widget());
 
+    let pane_paned = Paned::new(Orientation::Horizontal);
+    pane_paned.add_css_class("nixfile-split-paned");
+    pane_paned.set_hexpand(true);
+    pane_paned.set_vexpand(true);
+    pane_paned.set_wide_handle(false);
+    pane_paned.set_resize_start_child(true);
+    pane_paned.set_resize_end_child(true);
+    pane_paned.set_shrink_start_child(false);
+    pane_paned.set_shrink_end_child(false);
+    pane_paned.set_start_child(Some(&primary_pane.root));
+
     let center_column = GtkBox::new(Orientation::Vertical, 0);
     center_column.set_hexpand(true);
     center_column.set_vexpand(true);
-    center_column.append(file_view.widget());
+    center_column.append(&pane_paned);
     center_column.append(&bottom_preview_slot);
 
     let main_area = GtkBox::new(Orientation::Horizontal, 0);
@@ -650,7 +663,10 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
         preview_worker,
         media,
         sidebar,
-        file_view,
+        pane_paned,
+        primary_pane,
+        secondary_pane,
+        workspace: RefCell::new(WorkspaceTabs::new(config.start_dir.clone())),
         preview_panel,
         terminal_panel,
         right_preview_slot,
@@ -677,6 +693,7 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
         path_entry: path_entry.clone(),
         grid_btn: grid_btn.clone(),
         list_btn: list_btn.clone(),
+        split_btn: split_btn.clone(),
         inspector_btn: inspector_btn.clone(),
         filter_btn: filter_btn.clone(),
         filter_entry: filter_entry.clone(),
@@ -688,20 +705,15 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
         prompt_entry: prompt_entry.clone(),
         status_count_label,
         status_msg_label,
-        current_dir: RefCell::new(config.start_dir.clone()),
-        history: RefCell::new(Vec::new()),
-        history_index: Cell::new(0),
         show_hidden: Cell::new(false),
         sort_field: Cell::new(SortField::Name),
         sort_order: Cell::new(SortOrder::Asc),
-        active_request_id: Cell::new(0),
+        next_list_request_id: Cell::new(0),
         search_request_id: Cell::new(0),
         search_generation: Cell::new(0),
         search_scope: Cell::new(SearchScope::CurrentDir),
         preview_request_id: Cell::new(0),
         inspector_pinned_off: Cell::new(false),
-        all_entries: RefCell::new(Vec::new()),
-        visible_entries: RefCell::new(Vec::new()),
         filter_query: RefCell::new(String::new()),
         clipboard: RefCell::new(None),
         pinned_paths: RefCell::new(HashSet::new()),
@@ -731,7 +743,8 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
             handlers.borrow_mut().remove(&window_id);
         });
         ctrl_close.preview_panel.stop_media();
-        ctrl_close.file_view.unparent_popover();
+        ctrl_close.primary_pane.file_view.unparent_popover();
+        ctrl_close.secondary_pane.file_view.unparent_popover();
         glib::Propagation::Proceed
     });
 
@@ -742,13 +755,17 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
             return;
         }
         ctrl_wake.poll_workers();
+        if mount_watcher.take_changed() {
+            ctrl_wake.handle_mounts_changed();
+        }
         if let Some(new_css) = theme_watcher.try_recv_latest() {
             css_provider.load_from_string(&new_css);
             let palette = load_palette();
             apply_icon_theme(&palette.mode);
             ctrl_wake.media.update_palette(palette.clone());
             ctrl_wake.sidebar.refresh_icons();
-            ctrl_wake.file_view.refresh_icons();
+            ctrl_wake.primary_pane.file_view.refresh_icons();
+            ctrl_wake.secondary_pane.file_view.refresh_icons();
             ctrl_wake.preview_panel.refresh_icon();
             ctrl_wake.terminal_panel.apply_palette(&palette);
         }
@@ -761,7 +778,127 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     controller.request_places_refresh();
     controller.navigate_to(config.start_dir.clone(), true);
     window.present();
-    controller.file_view.focus_view();
+    controller.active_file_view().focus_view();
+}
+
+fn build_pane_view(
+    pane_id: PaneId,
+    media: Rc<MediaManager>,
+    initial_dir: PathBuf,
+    controller_slot: Rc<RefCell<Option<Rc<WindowController>>>>,
+) -> PaneView {
+    let slot_act = controller_slot.clone();
+    let slot_sel = controller_slot.clone();
+    let slot_sort = controller_slot.clone();
+    let slot_action = controller_slot.clone();
+    let slot_drop = controller_slot.clone();
+    let slot_new_tab = controller_slot.clone();
+    let slot_paste = controller_slot.clone();
+
+    let file_view = FileView::new(
+        media,
+        initial_dir,
+        move |entry| {
+            if let Some(ctrl) = slot_act.borrow().as_ref() {
+                ctrl.set_active_pane(pane_id);
+                ctrl.activate_entry(entry);
+            }
+        },
+        move |entries| {
+            if let Some(ctrl) = slot_sel.borrow().as_ref()
+                && ctrl.active_pane_id() == pane_id
+            {
+                ctrl.on_selection_changed(entries);
+            }
+        },
+        move |field| {
+            if let Some(ctrl) = slot_sort.borrow().as_ref() {
+                ctrl.set_active_pane(pane_id);
+                ctrl.toggle_sort(field);
+            }
+        },
+        move |action| {
+            if let Some(ctrl) = slot_action.borrow().as_ref() {
+                ctrl.set_active_pane(pane_id);
+                ctrl.dispatch_action(action);
+            }
+        },
+        move |sources, dest, mode| {
+            if let Some(ctrl) = slot_drop.borrow().as_ref() {
+                ctrl.handle_drop(sources, dest, mode);
+            }
+        },
+        move |dir| {
+            if let Some(ctrl) = slot_new_tab.borrow().as_ref() {
+                ctrl.set_active_pane(pane_id);
+                ctrl.open_new_tab(pane_id, dir);
+            }
+        },
+        move || {
+            slot_paste
+                .borrow()
+                .as_ref()
+                .is_some_and(|ctrl| ctrl.can_paste())
+        },
+    );
+
+    let pane_path_label = Label::new(None);
+    pane_path_label.set_halign(Align::Start);
+    pane_path_label.set_hexpand(true);
+    pane_path_label.set_ellipsize(gtk4::pango::EllipsizeMode::Start);
+    pane_path_label.add_css_class("nixfile-pane-path");
+
+    let pane_header = GtkBox::new(Orientation::Horizontal, 6);
+    pane_header.add_css_class("nixfile-pane-header");
+    pane_header.set_visible(false);
+    pane_header.append(&pane_path_label);
+
+    if pane_id == PaneId::Secondary {
+        let close_split_btn = Button::from_icon_name("window-close-symbolic");
+        close_split_btn.set_tooltip_text(Some("Cerrar panel dividido (F3)"));
+        close_split_btn.add_css_class("nixfile-pane-close-btn");
+        let slot_close = controller_slot.clone();
+        close_split_btn.connect_clicked(move |_| {
+            if let Some(ctrl) = slot_close.borrow().as_ref() {
+                ctrl.set_split_enabled(false);
+            }
+        });
+        pane_header.append(&close_split_btn);
+    }
+
+    let tab_bar = GtkBox::new(Orientation::Horizontal, 2);
+    tab_bar.add_css_class("nixfile-tab-bar");
+    tab_bar.set_visible(false);
+
+    let root = GtkBox::new(Orientation::Vertical, 0);
+    root.add_css_class("nixfile-pane");
+    root.set_hexpand(true);
+    root.set_vexpand(true);
+    root.append(&pane_header);
+    root.append(&tab_bar);
+    root.append(file_view.widget());
+
+    let focus_click = GestureClick::builder().button(0).build();
+    focus_click.set_propagation_phase(PropagationPhase::Capture);
+    let slot_focus = controller_slot;
+    focus_click.connect_pressed(move |_, _, _, _| {
+        if let Some(ctrl) = slot_focus.borrow().as_ref() {
+            ctrl.set_active_pane(pane_id);
+        }
+    });
+    root.add_controller(focus_click);
+
+    PaneView {
+        pane_id,
+        root,
+        pane_header,
+        pane_path_label,
+        tab_bar,
+        file_view,
+        active_request_id: Cell::new(0),
+        all_entries: RefCell::new(Vec::new()),
+        visible_entries: RefCell::new(Vec::new()),
+    }
 }
 
 fn make_toolbar_btn(icon_name: &str, label: &str, tooltip: &str) -> Button {
@@ -816,7 +953,8 @@ fn wire_header_and_bars(
     let c = ctrl.clone();
     ctrl.grid_btn.connect_toggled(move |btn| {
         if btn.is_active() {
-            c.file_view.set_view_mode(ViewMode::Grid);
+            c.primary_pane.file_view.set_view_mode(ViewMode::Grid);
+            c.secondary_pane.file_view.set_view_mode(ViewMode::Grid);
             c.toolbar.density_box.set_visible(true);
         }
     });
@@ -824,16 +962,23 @@ fn wire_header_and_bars(
     let c = ctrl.clone();
     ctrl.list_btn.connect_toggled(move |btn| {
         if btn.is_active() {
-            c.file_view.set_view_mode(ViewMode::List);
+            c.primary_pane.file_view.set_view_mode(ViewMode::List);
+            c.secondary_pane.file_view.set_view_mode(ViewMode::List);
             c.toolbar.density_box.set_visible(false);
         }
+    });
+
+    let c = ctrl.clone();
+    ctrl.split_btn.connect_toggled(move |btn| {
+        c.set_split_enabled(btn.is_active());
     });
 
     let wire_density = |btn: &ToggleButton, density: GridDensity| {
         let c = ctrl.clone();
         btn.connect_toggled(move |b| {
             if b.is_active() {
-                c.file_view.set_grid_density(density);
+                c.primary_pane.file_view.set_grid_density(density);
+                c.secondary_pane.file_view.set_grid_density(density);
             }
         });
     };
@@ -841,20 +986,22 @@ fn wire_header_and_bars(
     wire_density(&ctrl.toolbar.density_m_btn, GridDensity::Medium);
     wire_density(&ctrl.toolbar.density_l_btn, GridDensity::Large);
 
-    let scroll_ctrl = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
-    scroll_ctrl.set_propagation_phase(PropagationPhase::Capture);
-    let c_scroll = ctrl.clone();
-    scroll_ctrl.connect_scroll(move |controller, _, dy| {
-        let mods = controller.current_event_state();
-        if !mods.contains(gdk::ModifierType::CONTROL_MASK) || !c_scroll.grid_btn.is_active() {
-            return glib::Propagation::Proceed;
-        }
-        let delta = if dy < 0.0 { 1 } else { -1 };
-        let next = c_scroll.file_view.grid_density().step(delta);
-        c_scroll.set_grid_density_ui(next);
-        glib::Propagation::Stop
-    });
-    ctrl.file_view.widget().add_controller(scroll_ctrl);
+    for pane in [&ctrl.primary_pane, &ctrl.secondary_pane] {
+        let scroll_ctrl = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+        scroll_ctrl.set_propagation_phase(PropagationPhase::Capture);
+        let c_scroll = ctrl.clone();
+        scroll_ctrl.connect_scroll(move |controller, _, dy| {
+            let mods = controller.current_event_state();
+            if !mods.contains(gdk::ModifierType::CONTROL_MASK) || !c_scroll.grid_btn.is_active() {
+                return glib::Propagation::Proceed;
+            }
+            let delta = if dy < 0.0 { 1 } else { -1 };
+            let next = c_scroll.primary_pane.file_view.grid_density().step(delta);
+            c_scroll.set_grid_density_ui(next);
+            glib::Propagation::Stop
+        });
+        pane.file_view.widget().add_controller(scroll_ctrl);
+    }
 
     let c = ctrl.clone();
     ctrl.inspector_btn.connect_toggled(move |btn| {
@@ -863,7 +1010,7 @@ fn wire_header_and_bars(
         c.sync_preview_dock();
         c.preview_panel.set_open(active);
         if active
-            && let Some(entry) = c.file_view.selected_entries().into_iter().next()
+            && let Some(entry) = c.active_file_view().selected_entries().into_iter().next()
         {
             c.inspect_selected_entry(&entry);
         }
@@ -962,6 +1109,10 @@ fn wire_shortcuts(ctrl: &Rc<WindowController>) {
             }
         }
 
+        if key == gdk::Key::F3 && !has_ctrl && !has_alt {
+            c.split_btn.set_active(!c.split_btn.is_active());
+            return glib::Propagation::Stop;
+        }
         if key == gdk::Key::F4 && !has_ctrl && !has_alt {
             c.dispatch_action(FileAction::OpenTerminal);
             return glib::Propagation::Stop;
@@ -971,6 +1122,43 @@ fn wire_shortcuts(ctrl: &Rc<WindowController>) {
         }
         if key == gdk::Key::Escape {
             return c.handle_escape();
+        }
+        if has_ctrl && !has_shift && matches!(key, gdk::Key::t | gdk::Key::T) {
+            let pane = c.active_pane_id();
+            let dir = c.active_dir();
+            c.open_new_tab(pane, dir);
+            return glib::Propagation::Stop;
+        }
+        if has_ctrl && !has_shift && matches!(key, gdk::Key::w | gdk::Key::W) {
+            c.close_current_tab_or_split();
+            return glib::Propagation::Stop;
+        }
+        if has_ctrl && (key == gdk::Key::Tab || key == gdk::Key::Page_Down) {
+            c.cycle_active_tab(1);
+            return glib::Propagation::Stop;
+        }
+        if has_ctrl && (key == gdk::Key::ISO_Left_Tab || key == gdk::Key::Page_Up) {
+            c.cycle_active_tab(-1);
+            return glib::Propagation::Stop;
+        }
+        if has_alt && !has_ctrl {
+            let digit_idx = match key {
+                gdk::Key::_1 => Some(0),
+                gdk::Key::_2 => Some(1),
+                gdk::Key::_3 => Some(2),
+                gdk::Key::_4 => Some(3),
+                gdk::Key::_5 => Some(4),
+                gdk::Key::_6 => Some(5),
+                gdk::Key::_7 => Some(6),
+                gdk::Key::_8 => Some(7),
+                gdk::Key::_9 => Some(8),
+                _ => None,
+            };
+            if let Some(idx) = digit_idx {
+                let pane = c.active_pane_id();
+                c.switch_to_tab(pane, idx);
+                return glib::Propagation::Stop;
+            }
         }
         if has_ctrl && matches!(key, gdk::Key::l | gdk::Key::L) {
             c.open_path_entry();
@@ -1020,10 +1208,17 @@ fn wire_shortcuts(ctrl: &Rc<WindowController>) {
             return glib::Propagation::Proceed;
         }
 
+        if key == gdk::Key::Tab && !has_ctrl && !has_alt && c.workspace.borrow().is_split() {
+            let other = c.active_pane_id().other();
+            c.set_active_pane(other);
+            c.active_file_view().focus_view();
+            return glib::Propagation::Stop;
+        }
+
         if key == gdk::Key::space
             && !has_ctrl
             && !has_alt
-            && let Some(entry) = c.file_view.selected_entries().into_iter().next()
+            && let Some(entry) = c.active_file_view().selected_entries().into_iter().next()
         {
             if !entry.is_dir && is_image_path(&entry.path) {
                 c.open_image_viewer(&entry);
@@ -1065,13 +1260,13 @@ fn wire_shortcuts(ctrl: &Rc<WindowController>) {
             return glib::Propagation::Stop;
         }
         if has_ctrl && !has_shift && matches!(key, gdk::Key::a | gdk::Key::A) {
-            c.file_view.select_all();
+            c.active_file_view().select_all();
             return glib::Propagation::Stop;
         }
         if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
             && let Some(bar) = &c.picker_bar
         {
-            let selected = c.file_view.selected_entries();
+            let selected = c.active_file_view().selected_entries();
             let entering_single_dir = selected.len() == 1 && selected[0].is_dir;
             if !entering_single_dir && bar.trigger_confirm() {
                 return glib::Propagation::Stop;
@@ -1085,66 +1280,84 @@ fn wire_shortcuts(ctrl: &Rc<WindowController>) {
 }
 
 impl WindowController {
+    fn pane_view(&self, pane: PaneId) -> &PaneView {
+        match pane {
+            PaneId::Primary => &self.primary_pane,
+            PaneId::Secondary => &self.secondary_pane,
+        }
+    }
+
+    fn active_pane_id(&self) -> PaneId {
+        self.workspace.borrow().active_pane()
+    }
+
+    fn active_pane_view(&self) -> &PaneView {
+        self.pane_view(self.active_pane_id())
+    }
+
+    fn active_file_view(&self) -> &Rc<FileView> {
+        &self.active_pane_view().file_view
+    }
+
+    fn active_dir(&self) -> PathBuf {
+        self.workspace
+            .borrow()
+            .active_pane_tabs()
+            .active_tab()
+            .dir
+            .clone()
+    }
+
     fn navigate_to(self: &Rc<Self>, dir: PathBuf, push_history: bool) {
-        let dir_changed = *self.current_dir.borrow() != dir;
-        if push_history {
-            let mut history = self.history.borrow_mut();
-            if history.is_empty() {
-                history.push(dir.clone());
-                self.history_index.set(0);
-            } else {
-                let idx = self.history_index.get();
-                if history.get(idx) != Some(&dir) {
-                    history.truncate(idx + 1);
-                    history.push(dir.clone());
-                    self.history_index.set(history.len() - 1);
+        let pane = self.active_pane_id();
+        self.navigate_pane(pane, dir, push_history);
+    }
+
+    fn navigate_pane(self: &Rc<Self>, pane: PaneId, dir: PathBuf, push_history: bool) {
+        let dir_changed = {
+            let mut ws = self.workspace.borrow_mut();
+            ws.pane_mut(pane)
+                .active_tab_mut()
+                .navigate(dir.clone(), push_history)
+        };
+
+        let pv = self.pane_view(pane);
+        pv.file_view.set_current_dir(&dir);
+        pv.pane_path_label.set_text(&format_compact_pane_path(&dir));
+        self.rebuild_tab_bar(pane);
+
+        let is_active = pane == self.active_pane_id();
+        if is_active {
+            self.terminal_panel.set_current_dir(&dir);
+
+            if dir_changed {
+                self.search_request_id
+                    .set(self.search_request_id.get().wrapping_add(1));
+                self.search_generation
+                    .set(self.search_generation.get().wrapping_add(1));
+                if !self.filter_query.borrow().is_empty() {
+                    self.filter_query.borrow_mut().clear();
+                    self.filter_entry.set_text("");
                 }
-            }
-        }
-
-        *self.current_dir.borrow_mut() = dir.clone();
-        self.file_view.set_current_dir(&dir);
-        self.terminal_panel.set_current_dir(&dir);
-
-        if dir_changed {
-            self.search_request_id
-                .set(self.search_request_id.get().wrapping_add(1));
-            self.search_generation
-                .set(self.search_generation.get().wrapping_add(1));
-            if !self.filter_query.borrow().is_empty() {
-                self.filter_query.borrow_mut().clear();
-                self.filter_entry.set_text("");
-            }
-            if self.path_stack.visible_child_name().as_deref() == Some("search") {
-                self.path_stack.set_visible_child_name("crumbs");
-                if self.filter_btn.is_active() {
-                    self.filter_btn.set_active(false);
+                if self.path_stack.visible_child_name().as_deref() == Some("search") {
+                    self.path_stack.set_visible_child_name("crumbs");
+                    if self.filter_btn.is_active() {
+                        self.filter_btn.set_active(false);
+                    }
                 }
+                self.preview_panel.clear();
+                if self.inspector_btn.is_active() {
+                    self.inspector_btn.set_active(false);
+                }
+                self.inspector_pinned_off.set(false);
             }
-            self.preview_panel.clear();
-            if self.inspector_btn.is_active() {
-                self.inspector_btn.set_active(false);
-            }
-            self.inspector_pinned_off.set(false);
+
+            self.sync_active_pane_chrome();
         }
 
-        self.sidebar.set_active_path(&dir);
-        self.rebuild_breadcrumbs(&dir);
-        self.update_nav_buttons(&dir);
-
-        if let Some(bar) = &self.picker_bar {
-            bar.set_current_dir(&dir);
-            bar.set_selection(Vec::new());
-        }
-
-        let title_name = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| dir.to_string_lossy().into_owned());
-        self.window.set_title(Some(&format!("{title_name} — Nixfile")));
-
-        let next_id = self.active_request_id.get().wrapping_add(1);
-        self.active_request_id.set(next_id);
+        let next_id = self.next_list_request_id.get().wrapping_add(1);
+        self.next_list_request_id.set(next_id);
+        pv.active_request_id.set(next_id);
 
         if let Err(err) = self.worker.send(FsRequest::ListDir {
             request_id: next_id,
@@ -1157,48 +1370,317 @@ impl WindowController {
         }
     }
 
-    fn reload_current_dir(self: &Rc<Self>) {
-        let dir = self.current_dir.borrow().clone();
-        self.navigate_to(dir, false);
+    fn reload_all_open_panes(self: &Rc<Self>) {
+        let (primary_dir, secondary_dir) = {
+            let ws = self.workspace.borrow();
+            let p = ws.pane(PaneId::Primary).active_tab().dir.clone();
+            let s = ws
+                .is_split()
+                .then(|| ws.pane(PaneId::Secondary).active_tab().dir.clone());
+            (p, s)
+        };
+        self.navigate_pane(PaneId::Primary, primary_dir, false);
+        if let Some(dir) = secondary_dir {
+            self.navigate_pane(PaneId::Secondary, dir, false);
+        }
+    }
+
+    fn set_active_pane(self: &Rc<Self>, pane: PaneId) {
+        let changed = self.workspace.borrow_mut().set_active_pane(pane);
+        if !changed {
+            return;
+        }
+        self.sync_active_pane_chrome();
+        let selected = self.active_file_view().selected_entries();
+        self.update_status_count(&selected);
+        self.update_toolbar_sensitivity(&selected);
+        if let Some(first) = selected.first() {
+            self.inspect_selected_entry(first);
+        } else if !self.inspector_btn.is_active() {
+            self.preview_panel.clear();
+        }
+    }
+
+    fn set_split_enabled(self: &Rc<Self>, enabled: bool) {
+        let currently_split = self.workspace.borrow().is_split();
+        if enabled == currently_split {
+            return;
+        }
+        if enabled {
+            let split_dir = self.workspace.borrow_mut().open_split();
+            self.pane_paned
+                .set_end_child(Some(&self.secondary_pane.root));
+            let width = self.pane_paned.width();
+            if width > 200 {
+                self.pane_paned.set_position(width / 2);
+            }
+            if !self.split_btn.is_active() {
+                self.split_btn.set_active(true);
+            }
+            self.navigate_pane(PaneId::Secondary, split_dir, false);
+            self.sync_active_pane_chrome();
+            self.secondary_pane.file_view.focus_view();
+        } else {
+            self.workspace.borrow_mut().close_split();
+            self.pane_paned.set_end_child(None::<&gtk4::Widget>);
+            if self.split_btn.is_active() {
+                self.split_btn.set_active(false);
+            }
+            self.sync_active_pane_chrome();
+            self.primary_pane.file_view.focus_view();
+        }
+    }
+
+    fn open_new_tab(self: &Rc<Self>, pane: PaneId, dir: PathBuf) {
+        self.workspace.borrow_mut().pane_mut(pane).open_tab(dir.clone());
+        self.navigate_pane(pane, dir, false);
+        self.pane_view(pane).file_view.focus_view();
+    }
+
+    fn close_tab_at(self: &Rc<Self>, pane: PaneId, idx: usize) {
+        let next_dir = {
+            let mut ws = self.workspace.borrow_mut();
+            if ws.pane_mut(pane).close_tab(idx).is_some() {
+                Some(ws.pane(pane).active_tab().dir.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(dir) = next_dir {
+            self.navigate_pane(pane, dir, false);
+            self.pane_view(pane).file_view.focus_view();
+        }
+    }
+
+    fn close_current_tab_or_split(self: &Rc<Self>) {
+        let pane = self.active_pane_id();
+        let (tab_count, active_idx, is_split) = {
+            let ws = self.workspace.borrow();
+            let tabs = ws.pane(pane);
+            (tabs.len(), tabs.active_index(), ws.is_split())
+        };
+        if tab_count > 1 {
+            self.close_tab_at(pane, active_idx);
+        } else if is_split {
+            self.set_split_enabled(false);
+        }
+    }
+
+    fn switch_to_tab(self: &Rc<Self>, pane: PaneId, idx: usize) {
+        let next_dir = {
+            let mut ws = self.workspace.borrow_mut();
+            if ws.pane_mut(pane).switch_to(idx) {
+                Some(ws.pane(pane).active_tab().dir.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(dir) = next_dir {
+            self.navigate_pane(pane, dir, false);
+            self.pane_view(pane).file_view.focus_view();
+        }
+    }
+
+    fn cycle_active_tab(self: &Rc<Self>, delta: isize) {
+        let pane = self.active_pane_id();
+        let next_dir = {
+            let mut ws = self.workspace.borrow_mut();
+            if ws.pane_mut(pane).cycle(delta) {
+                Some(ws.pane(pane).active_tab().dir.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(dir) = next_dir {
+            self.navigate_pane(pane, dir, false);
+            self.pane_view(pane).file_view.focus_view();
+        }
+    }
+
+    fn rebuild_tab_bar(self: &Rc<Self>, pane: PaneId) {
+        let pv = self.pane_view(pane);
+        while let Some(child) = pv.tab_bar.first_child() {
+            pv.tab_bar.remove(&child);
+        }
+
+        let (show_bar, tab_items, active_idx) = {
+            let ws = self.workspace.borrow();
+            let tabs = ws.pane(pane);
+            let items: Vec<(String, PathBuf)> = tabs
+                .tabs()
+                .iter()
+                .map(|t| (t.title(), t.dir.clone()))
+                .collect();
+            (tabs.show_tab_bar(), items, tabs.active_index())
+        };
+
+        pv.tab_bar.set_visible(show_bar);
+        if !show_bar {
+            return;
+        }
+
+        for (idx, (title, dir)) in tab_items.into_iter().enumerate() {
+            let tab_item = GtkBox::new(Orientation::Horizontal, 2);
+            tab_item.add_css_class("nixfile-tab-item");
+            if idx == active_idx {
+                tab_item.add_css_class("is-active");
+            }
+
+            let title_btn = Button::with_label(&title);
+            title_btn.add_css_class("nixfile-tab-btn");
+            title_btn.set_tooltip_text(Some(&dir.to_string_lossy()));
+            if let Some(lbl) = title_btn.child().and_downcast::<Label>() {
+                lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                lbl.set_max_width_chars(18);
+            }
+            let ctrl_sw = self.clone();
+            title_btn.connect_clicked(move |_| {
+                ctrl_sw.set_active_pane(pane);
+                ctrl_sw.switch_to_tab(pane, idx);
+            });
+
+            // Middle-click on tab closes it
+            let mid_close = GestureClick::builder().button(2).build();
+            let ctrl_mid = self.clone();
+            mid_close.connect_released(move |_, _, _, _| {
+                ctrl_mid.close_tab_at(pane, idx);
+            });
+            title_btn.add_controller(mid_close);
+
+            let close_btn = Button::from_icon_name("window-close-symbolic");
+            close_btn.add_css_class("nixfile-tab-close");
+            close_btn.set_tooltip_text(Some("Cerrar pestaña (Ctrl+W)"));
+            let ctrl_cl = self.clone();
+            close_btn.connect_clicked(move |_| {
+                ctrl_cl.close_tab_at(pane, idx);
+            });
+
+            tab_item.append(&title_btn);
+            tab_item.append(&close_btn);
+            pv.tab_bar.append(&tab_item);
+        }
+
+        let add_btn = Button::from_icon_name("list-add-symbolic");
+        add_btn.add_css_class("nixfile-tab-add");
+        add_btn.set_tooltip_text(Some("Nueva pestaña (Ctrl+T)"));
+        let ctrl_add = self.clone();
+        add_btn.connect_clicked(move |_| {
+            ctrl_add.set_active_pane(pane);
+            let dir = ctrl_add.workspace.borrow().pane(pane).active_tab().dir.clone();
+            ctrl_add.open_new_tab(pane, dir);
+        });
+        pv.tab_bar.append(&add_btn);
+    }
+
+    fn sync_active_pane_chrome(self: &Rc<Self>) {
+        let (is_split, active_pane, dir, primary_dir, secondary_dir) = {
+            let ws = self.workspace.borrow();
+            let active = ws.active_pane();
+            let dir = ws.active_pane_tabs().active_tab().dir.clone();
+            let p_dir = ws.pane(PaneId::Primary).active_tab().dir.clone();
+            let s_dir = ws.pane(PaneId::Secondary).active_tab().dir.clone();
+            (ws.is_split(), active, dir, p_dir, s_dir)
+        };
+
+        self.primary_pane.pane_header.set_visible(is_split);
+        self.secondary_pane.pane_header.set_visible(is_split);
+        self.primary_pane
+            .pane_path_label
+            .set_text(&format_compact_pane_path(&primary_dir));
+        self.secondary_pane
+            .pane_path_label
+            .set_text(&format_compact_pane_path(&secondary_dir));
+
+        for pv in [&self.primary_pane, &self.secondary_pane] {
+            if is_split && pv.pane_id == active_pane {
+                pv.root.add_css_class("is-active-pane");
+                pv.root.remove_css_class("is-inactive-pane");
+            } else if is_split {
+                pv.root.remove_css_class("is-active-pane");
+                pv.root.add_css_class("is-inactive-pane");
+            } else {
+                pv.root.remove_css_class("is-active-pane");
+                pv.root.remove_css_class("is-inactive-pane");
+            }
+        }
+
+        self.sidebar.set_active_path(&dir);
+        self.rebuild_breadcrumbs(&dir);
+        self.update_nav_buttons(&dir);
+        self.terminal_panel.set_current_dir(&dir);
+
+        if let Some(bar) = &self.picker_bar {
+            bar.set_current_dir(&dir);
+            bar.set_selection(self.active_file_view().selected_entries());
+        }
+
+        let title_name = tab_title_for_path(&dir);
+        self.window.set_title(Some(&format!("{title_name} — Nixfile")));
+    }
+
+    fn handle_mounts_changed(self: &Rc<Self>) {
+        self.request_places_refresh();
+
+        let fallback = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let (primary_missing, secondary_missing) = {
+            let ws = self.workspace.borrow();
+            let p_missing = !ws.pane(PaneId::Primary).active_tab().dir.exists();
+            let s_missing = ws.is_split() && !ws.pane(PaneId::Secondary).active_tab().dir.exists();
+            (p_missing, s_missing)
+        };
+
+        if primary_missing {
+            self.navigate_pane(PaneId::Primary, fallback.clone(), true);
+        }
+        if secondary_missing {
+            self.navigate_pane(PaneId::Secondary, fallback, true);
+        }
+        if primary_missing || secondary_missing {
+            self.set_status_message("Dispositivo desconectado — volviendo a Inicio", false);
+        }
     }
 
     fn go_back(self: &Rc<Self>) {
-        let idx = self.history_index.get();
-        if idx == 0 {
-            return;
-        }
-        let target = self.history.borrow().get(idx - 1).cloned();
+        let pane = self.active_pane_id();
+        let target = self
+            .workspace
+            .borrow_mut()
+            .pane_mut(pane)
+            .active_tab_mut()
+            .go_back();
         if let Some(dir) = target {
-            self.history_index.set(idx - 1);
-            self.navigate_to(dir, false);
+            self.navigate_pane(pane, dir, false);
         }
     }
 
     fn go_forward(self: &Rc<Self>) {
-        let idx = self.history_index.get();
-        let target = self.history.borrow().get(idx + 1).cloned();
+        let pane = self.active_pane_id();
+        let target = self
+            .workspace
+            .borrow_mut()
+            .pane_mut(pane)
+            .active_tab_mut()
+            .go_forward();
         if let Some(dir) = target {
-            self.history_index.set(idx + 1);
-            self.navigate_to(dir, false);
+            self.navigate_pane(pane, dir, false);
         }
     }
 
     fn go_up(self: &Rc<Self>) {
-        let parent = self
-            .current_dir
-            .borrow()
-            .parent()
-            .map(Path::to_path_buf);
+        let parent = self.active_dir().parent().map(Path::to_path_buf);
         if let Some(dir) = parent {
             self.navigate_to(dir, true);
         }
     }
 
     fn update_nav_buttons(&self, dir: &Path) {
-        let len = self.history.borrow().len();
-        let idx = self.history_index.get();
-        self.back_btn.set_sensitive(idx > 0);
-        self.forward_btn.set_sensitive(idx + 1 < len);
+        let (can_back, can_forward) = {
+            let ws = self.workspace.borrow();
+            let tab = ws.active_pane_tabs().active_tab();
+            (tab.can_go_back(), tab.can_go_forward())
+        };
+        self.back_btn.set_sensitive(can_back);
+        self.forward_btn.set_sensitive(can_forward);
         self.up_btn.set_sensitive(dir.parent().is_some());
     }
 
@@ -1246,7 +1728,7 @@ impl WindowController {
     }
 
     fn open_path_entry(&self) {
-        let current = self.current_dir.borrow().to_string_lossy().into_owned();
+        let current = self.active_dir().to_string_lossy().into_owned();
         self.path_entry.set_text(&current);
         self.path_stack.set_visible_child_name("entry");
         self.path_entry.grab_focus();
@@ -1255,7 +1737,7 @@ impl WindowController {
 
     fn close_path_entry(&self) {
         self.path_stack.set_visible_child_name("crumbs");
-        self.file_view.focus_view();
+        self.active_file_view().focus_view();
     }
 
     fn open_filter_bar(&self) {
@@ -1286,7 +1768,7 @@ impl WindowController {
         }
         self.apply_filter_and_render();
         self.set_status_message("", false);
-        self.file_view.focus_view();
+        self.active_file_view().focus_view();
     }
 
     fn trigger_search_or_filter(self: &Rc<Self>) {
@@ -1316,12 +1798,8 @@ impl WindowController {
                 return;
             }
             let root = match current_scope {
-                SearchScope::Home => {
-                    dirs::home_dir().unwrap_or_else(|| ctrl.current_dir.borrow().clone())
-                }
-                SearchScope::Subfolders | SearchScope::CurrentDir => {
-                    ctrl.current_dir.borrow().clone()
-                }
+                SearchScope::Home => dirs::home_dir().unwrap_or_else(|| ctrl.active_dir()),
+                SearchScope::Subfolders | SearchScope::CurrentDir => ctrl.active_dir(),
             };
             let req_id = ctrl.search_request_id.get().wrapping_add(1);
             ctrl.search_request_id.set(req_id);
@@ -1374,7 +1852,8 @@ impl WindowController {
 
     fn inspect_selected_entry(&self, entry: &FileEntry) {
         self.sync_preview_dock();
-        let is_external_result = entry.path.parent() != Some(self.current_dir.borrow().as_path());
+        let active_dir = self.active_dir();
+        let is_external_result = entry.path.parent() != Some(active_dir.as_path());
         self.preview_panel.set_show_open_parent(is_external_result);
         self.preview_panel.show_entry(entry);
         if !self.inspector_pinned_off.get() {
@@ -1394,7 +1873,8 @@ impl WindowController {
     }
 
     fn set_grid_density_ui(&self, density: GridDensity) {
-        self.file_view.set_grid_density(density);
+        self.primary_pane.file_view.set_grid_density(density);
+        self.secondary_pane.file_view.set_grid_density(density);
         match density {
             GridDensity::Compact => self.toolbar.density_s_btn.set_active(true),
             GridDensity::Medium => self.toolbar.density_m_btn.set_active(true),
@@ -1405,6 +1885,7 @@ impl WindowController {
     fn open_image_viewer(&self, entry: &FileEntry) {
         self.preview_panel.stop_media();
         let images: Vec<FileEntry> = self
+            .active_pane_view()
             .visible_entries
             .borrow()
             .iter()
@@ -1454,7 +1935,7 @@ impl WindowController {
     fn close_inline_prompt(&self) {
         *self.prompt_mode.borrow_mut() = None;
         self.prompt_revealer.set_reveal_child(false);
-        self.file_view.focus_view();
+        self.active_file_view().focus_view();
     }
 
     fn submit_inline_prompt(&self) {
@@ -1473,7 +1954,7 @@ impl WindowController {
                 new_name: input,
             },
             InlinePromptMode::NewFolder => FsRequest::CreateDir {
-                parent: self.current_dir.borrow().clone(),
+                parent: self.active_dir(),
                 name: input,
             },
         };
@@ -1523,7 +2004,10 @@ impl WindowController {
     fn apply_sort(&self, field: SortField, order: SortOrder) {
         self.sort_field.set(field);
         self.sort_order.set(order);
-        self.file_view.update_sort_headers(field, order);
+        self.primary_pane.file_view.update_sort_headers(field, order);
+        self.secondary_pane
+            .file_view
+            .update_sort_headers(field, order);
 
         let field_name = match field {
             SortField::Name => "Nombre",
@@ -1538,23 +2022,43 @@ impl WindowController {
             .sort_btn
             .set_label(&format!("Orden: {field_name} {arrow}"));
 
-        sort_entries(&mut self.all_entries.borrow_mut(), field, order);
-        self.apply_filter_and_render();
+        sort_entries(&mut self.primary_pane.all_entries.borrow_mut(), field, order);
+        self.apply_filter_and_render_pane(PaneId::Primary);
+        if self.workspace.borrow().is_split() {
+            sort_entries(
+                &mut self.secondary_pane.all_entries.borrow_mut(),
+                field,
+                order,
+            );
+            self.apply_filter_and_render_pane(PaneId::Secondary);
+        }
     }
 
     fn apply_filter_and_render(&self) {
-        let all = self.all_entries.borrow();
-        let query = self.filter_query.borrow();
+        self.apply_filter_and_render_pane(self.active_pane_id());
+    }
+
+    fn apply_filter_and_render_pane(&self, pane: PaneId) {
+        let pv = self.pane_view(pane);
+        let all = pv.all_entries.borrow();
+        let is_active = pane == self.active_pane_id();
+        let query = if is_active {
+            self.filter_query.borrow().clone()
+        } else {
+            String::new()
+        };
         let visible = filter_entries(&all, &query);
         let empty_msg = if query.trim().is_empty() {
             "Carpeta vacía"
         } else {
             "Sin coincidencias para el filtro"
         };
-        self.file_view.set_entries(&visible, empty_msg);
-        *self.visible_entries.borrow_mut() = visible;
-        self.update_status_count(&[]);
-        self.update_toolbar_sensitivity(&[]);
+        pv.file_view.set_entries(&visible, empty_msg);
+        *pv.visible_entries.borrow_mut() = visible;
+        if is_active {
+            self.update_status_count(&[]);
+            self.update_toolbar_sensitivity(&[]);
+        }
     }
 
     fn on_selection_changed(&self, selected: Vec<FileEntry>) {
@@ -1582,7 +2086,7 @@ impl WindowController {
     }
 
     fn update_status_count(&self, selected: &[FileEntry]) {
-        let total = self.file_view.entry_count();
+        let total = self.active_file_view().entry_count();
         let text = if selected.is_empty() {
             format_count_label(total, "elemento", "elementos")
         } else {
@@ -1650,16 +2154,24 @@ impl WindowController {
     fn dispatch_action(self: &Rc<Self>, action: FileAction) {
         match action {
             FileAction::Open => {
-                let selected = self.file_view.selected_entries();
+                let selected = self.active_file_view().selected_entries();
                 if let Some(entry) = selected.into_iter().next() {
                     self.activate_entry(entry);
+                }
+            }
+            FileAction::OpenInNewTab => {
+                if let Some(entry) = self.active_file_view().selected_entries().into_iter().next()
+                    && entry.is_dir
+                {
+                    let pane = self.active_pane_id();
+                    self.open_new_tab(pane, entry.path);
                 }
             }
             FileAction::Copy => self.stage_clipboard(TransferMode::Copy),
             FileAction::Cut => self.stage_clipboard(TransferMode::Move),
             FileAction::Paste => self.paste_from_clipboard(),
             FileAction::Rename => {
-                let selected = self.file_view.selected_entries();
+                let selected = self.active_file_view().selected_entries();
                 if selected.len() == 1 {
                     self.open_inline_prompt(InlinePromptMode::Rename(selected[0].path.clone()));
                 }
@@ -1668,7 +2180,7 @@ impl WindowController {
                 self.open_inline_prompt(InlinePromptMode::NewFolder);
             }
             FileAction::Trash => {
-                let paths = self.file_view.selected_paths();
+                let paths = self.active_file_view().selected_paths();
                 if !paths.is_empty()
                     && let Err(err) = self.worker.send(FsRequest::Trash { paths })
                 {
@@ -1676,7 +2188,7 @@ impl WindowController {
                 }
             }
             FileAction::CopyPath => {
-                let paths = self.file_view.selected_paths();
+                let paths = self.active_file_view().selected_paths();
                 if !paths.is_empty() {
                     let joined = paths
                         .iter()
@@ -1690,7 +2202,7 @@ impl WindowController {
                 }
             }
             FileAction::OpenParent => {
-                if let Some(entry) = self.file_view.selected_entries().into_iter().next()
+                if let Some(entry) = self.active_file_view().selected_entries().into_iter().next()
                     && let Some(parent) = entry.path.parent().map(Path::to_path_buf)
                 {
                     self.close_filter_bar();
@@ -1699,7 +2211,7 @@ impl WindowController {
                 }
             }
             FileAction::TogglePin => {
-                if let Some(entry) = self.file_view.selected_entries().into_iter().next()
+                if let Some(entry) = self.active_file_view().selected_entries().into_iter().next()
                     && entry.is_dir
                 {
                     if self.pinned_paths.borrow().contains(&entry.path) {
@@ -1720,13 +2232,13 @@ impl WindowController {
                     },
                     false,
                 );
-                self.reload_current_dir();
+                self.reload_all_open_panes();
             }
             FileAction::OpenTerminal => {
                 if self.terminal_panel.is_open() {
                     self.terminal_panel.set_open(false);
                 } else {
-                    let dir = self.current_dir.borrow().clone();
+                    let dir = self.active_dir();
                     self.terminal_panel.open_in(&dir);
                 }
                 self.sync_preview_dock();
@@ -1739,7 +2251,7 @@ impl WindowController {
                 if active_global_search {
                     self.trigger_search_or_filter();
                 } else {
-                    self.reload_current_dir();
+                    self.reload_all_open_panes();
                     self.set_status_message("Carpeta actualizada", false);
                 }
             }
@@ -1748,6 +2260,20 @@ impl WindowController {
 
     fn request_places_refresh(&self) {
         if let Err(err) = self.worker.send(FsRequest::ListPlaces) {
+            self.set_status_message(&err, true);
+        }
+    }
+
+    fn mount_device(&self, device: PathBuf) {
+        self.set_status_message(&format!("Montando {}...", device.display()), false);
+        if let Err(err) = self.worker.send(FsRequest::MountDevice { device }) {
+            self.set_status_message(&err, true);
+        }
+    }
+
+    fn unmount_device(&self, device: PathBuf) {
+        self.set_status_message(&format!("Desmontando {}...", device.display()), false);
+        if let Err(err) = self.worker.send(FsRequest::UnmountDevice { device }) {
             self.set_status_message(&err, true);
         }
     }
@@ -1777,7 +2303,7 @@ impl WindowController {
     }
 
     fn stage_clipboard(&self, mode: TransferMode) {
-        let paths = self.file_view.selected_paths();
+        let paths = self.active_file_view().selected_paths();
         if paths.is_empty() {
             return;
         }
@@ -1810,7 +2336,7 @@ impl WindowController {
     }
 
     fn paste_from_clipboard(self: &Rc<Self>) {
-        let dest_dir = self.current_dir.borrow().clone();
+        let dest_dir = self.active_dir();
         let Some(display) = gdk::Display::default() else {
             self.paste_from_internal_clipboard(dest_dir);
             return;
@@ -1902,19 +2428,29 @@ impl WindowController {
                     request_id,
                     entries,
                 } => {
-                    if request_id != self.active_request_id.get() {
+                    let target_pane = if request_id == self.primary_pane.active_request_id.get() {
+                        Some(PaneId::Primary)
+                    } else if request_id == self.secondary_pane.active_request_id.get() {
+                        Some(PaneId::Secondary)
+                    } else {
+                        None
+                    };
+                    let Some(pane) = target_pane else {
                         continue;
-                    }
+                    };
+                    let pv = self.pane_view(pane);
                     match entries {
                         Ok(list) => {
-                            *self.all_entries.borrow_mut() = list;
-                            self.apply_filter_and_render();
+                            *pv.all_entries.borrow_mut() = list;
+                            self.apply_filter_and_render_pane(pane);
                         }
                         Err(err) => {
-                            self.all_entries.borrow_mut().clear();
-                            self.visible_entries.borrow_mut().clear();
-                            self.file_view.show_error(&err);
-                            self.set_status_message(&err, true);
+                            pv.all_entries.borrow_mut().clear();
+                            pv.visible_entries.borrow_mut().clear();
+                            pv.file_view.show_error(&err);
+                            if pane == self.active_pane_id() {
+                                self.set_status_message(&err, true);
+                            }
                         }
                     }
                 }
@@ -1932,8 +2468,9 @@ impl WindowController {
                     }
                     let count = entries.len();
                     let empty_msg = format!("Sin resultados para '{query}'");
-                    self.file_view.set_entries(&entries, &empty_msg);
-                    *self.visible_entries.borrow_mut() = entries;
+                    let pv = self.active_pane_view();
+                    pv.file_view.set_entries(&entries, &empty_msg);
+                    *pv.visible_entries.borrow_mut() = entries;
                     self.update_status_count(&[]);
                     self.update_toolbar_sensitivity(&[]);
 
@@ -1957,9 +2494,28 @@ impl WindowController {
                         .map(|place| place.path.clone())
                         .collect();
                     *self.pinned_paths.borrow_mut() = pinned.clone();
-                    self.file_view.set_pinned_paths(pinned);
+                    self.primary_pane.file_view.set_pinned_paths(pinned.clone());
+                    self.secondary_pane.file_view.set_pinned_paths(pinned);
                     self.sidebar.apply_places(places);
                 }
+                FsResponse::DeviceMounted { result } => match result {
+                    Ok(mountpoint) => {
+                        self.request_places_refresh();
+                        self.set_status_message(
+                            &format!("USB montado en {}", mountpoint.display()),
+                            false,
+                        );
+                        self.navigate_to(mountpoint, true);
+                    }
+                    Err(err) => self.set_status_message(&err, true),
+                },
+                FsResponse::DeviceUnmounted { result } => match result {
+                    Ok(msg) => {
+                        self.handle_mounts_changed();
+                        self.set_status_message(&msg, false);
+                    }
+                    Err(err) => self.set_status_message(&err, true),
+                },
                 FsResponse::OpFinished {
                     refresh_dir,
                     result,
@@ -1969,7 +2525,7 @@ impl WindowController {
                         Err(err) => self.set_status_message(&err, true),
                     }
                     if refresh_dir.is_some() {
-                        self.reload_current_dir();
+                        self.reload_all_open_panes();
                     }
                 }
             }
@@ -2023,4 +2579,16 @@ fn format_count_label(count: u32, singular: &str, plural: &str) -> String {
     } else {
         format!("{count} {plural}")
     }
+}
+
+fn format_compact_pane_path(path: &Path) -> String {
+    if let Some(home) = dirs::home_dir() {
+        if path == home {
+            return "~".to_string();
+        }
+        if let Ok(rel) = path.strip_prefix(&home) {
+            return format!("~/{}", rel.display());
+        }
+    }
+    path.display().to_string()
 }

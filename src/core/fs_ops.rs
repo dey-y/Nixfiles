@@ -1,4 +1,4 @@
-use crate::core::places::{Place, list_places};
+use crate::core::places::{Place, list_places, mount_block_device, unmount_block_device};
 use std::cmp::Ordering;
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
@@ -80,6 +80,12 @@ pub enum FsRequest {
         dir: PathBuf,
     },
     ListPlaces,
+    MountDevice {
+        device: PathBuf,
+    },
+    UnmountDevice {
+        device: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +103,12 @@ pub enum FsResponse {
     },
     PlacesListed {
         places: Vec<Place>,
+    },
+    DeviceMounted {
+        result: Result<PathBuf, String>,
+    },
+    DeviceUnmounted {
+        result: Result<String, String>,
     },
     OpFinished {
         refresh_dir: Option<PathBuf>,
@@ -384,6 +396,14 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
         FsRequest::ListPlaces => WorkerOutcome::Response(FsResponse::PlacesListed {
             places: list_places(),
         }),
+        FsRequest::MountDevice { device } => WorkerOutcome::Response(FsResponse::DeviceMounted {
+            result: mount_block_device(&device),
+        }),
+        FsRequest::UnmountDevice { device } => {
+            WorkerOutcome::Response(FsResponse::DeviceUnmounted {
+                result: unmount_block_device(&device),
+            })
+        }
     }
 }
 

@@ -117,6 +117,9 @@ pub fn outline_icon_for_place(place: &Place) -> OutlineIconKind {
 }
 
 fn is_removable_drive(place: &Place) -> bool {
+    if place.block_device.is_some() || place.icon == "drive-removable-media" {
+        return true;
+    }
     let path = place.path.to_string_lossy().to_ascii_lowercase();
     path.starts_with("/run/media/") || path.contains("usb")
 }
@@ -227,13 +230,7 @@ mod tests {
     }
 
     fn place(label: &str, path: &str, kind: PlaceKind) -> Place {
-        Place {
-            label: label.to_string(),
-            path: PathBuf::from(path),
-            icon: "folder",
-            kind,
-            disk_usage: None,
-        }
+        Place::folder(label.to_string(), PathBuf::from(path), "folder", kind)
     }
 
     #[test]

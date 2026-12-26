@@ -1,6 +1,6 @@
 use crate::core::fs_ops::TransferMode;
 use crate::core::icons::outline_icon_for_place;
-use crate::core::places::{Place, PlaceKind};
+use crate::core::places::{Place, PlaceKind, format_bytes_compact};
 use crate::ui::media::MediaManager;
 use gtk4::prelude::*;
 use gtk4::{
@@ -15,6 +15,8 @@ type OnSelectPlace = Rc<dyn Fn(PathBuf)>;
 type OnDropFiles = Rc<dyn Fn(Vec<PathBuf>, PathBuf, TransferMode)>;
 type OnPinFolder = Rc<dyn Fn(PathBuf)>;
 type OnUnpinFolder = Rc<dyn Fn(PathBuf)>;
+type OnMountDevice = Rc<dyn Fn(PathBuf)>;
+type OnUnmountDevice = Rc<dyn Fn(PathBuf)>;
 
 const SIDEBAR_ICON_SIZE: i32 = 22;
 
@@ -34,15 +36,20 @@ pub struct SidebarView {
     on_drop: OnDropFiles,
     on_pin: OnPinFolder,
     on_unpin: OnUnpinFolder,
+    on_mount: OnMountDevice,
+    on_unmount: OnUnmountDevice,
 }
 
 impl SidebarView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         media: Rc<MediaManager>,
         on_select: impl Fn(PathBuf) + 'static,
         on_drop: impl Fn(Vec<PathBuf>, PathBuf, TransferMode) + 'static,
         on_pin: impl Fn(PathBuf) + 'static,
         on_unpin: impl Fn(PathBuf) + 'static,
+        on_mount: impl Fn(PathBuf) + 'static,
+        on_unmount: impl Fn(PathBuf) + 'static,
     ) -> Rc<Self> {
         let container = GtkBox::new(Orientation::Vertical, 2);
         container.add_css_class("nixfile-sidebar");
@@ -69,6 +76,8 @@ impl SidebarView {
             on_drop: Rc::new(on_drop),
             on_pin,
             on_unpin: Rc::new(on_unpin),
+            on_mount: Rc::new(on_mount),
+            on_unmount: Rc::new(on_unmount),
         })
     }
 
@@ -190,6 +199,20 @@ impl SidebarView {
                 content.append(&usage_box);
 
                 format!("{} — {}", place.path.display(), usage.format_tooltip())
+            } else if !place.is_mounted {
+                let subtitle = match place.total_bytes {
+                    Some(bytes) if bytes > 0 => {
+                        format!("{} · Clic para montar", format_bytes_compact(bytes))
+                    }
+                    _ => "Clic para montar".to_string(),
+                };
+                let meta = Label::new(Some(&subtitle));
+                meta.set_halign(Align::Start);
+                meta.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                meta.add_css_class("nixfile-disk-meta");
+                content.append(&meta);
+
+                format!("{} — Sin montar (clic para montar)", place.path.display())
             } else {
                 place.path.to_string_lossy().into_owned()
             };
@@ -204,14 +227,25 @@ impl SidebarView {
             if is_drive {
                 button.add_css_class("is-drive");
             }
+            if !place.is_mounted {
+                button.add_css_class("is-unmounted");
+            }
 
-            let target = place.path.clone();
-            let on_select = self.on_select.clone();
-            button.connect_clicked(move |_| {
-                on_select(target.clone());
-            });
-
-            attach_place_drop(&button, place.path.clone(), self.on_drop.clone());
+            if !place.is_mounted
+                && let Some(device) = place.block_device.clone()
+            {
+                let on_mount = self.on_mount.clone();
+                button.connect_clicked(move |_| {
+                    on_mount(device.clone());
+                });
+            } else {
+                let target = place.path.clone();
+                let on_select = self.on_select.clone();
+                button.connect_clicked(move |_| {
+                    on_select(target.clone());
+                });
+                attach_place_drop(&button, place.path.clone(), self.on_drop.clone());
+            }
 
             if is_pinned {
                 let unpin_btn = Button::from_icon_name("window-close-symbolic");
@@ -228,6 +262,23 @@ impl SidebarView {
                 row_wrap.add_css_class("nixfile-pinned-row");
                 row_wrap.append(&button);
                 row_wrap.append(&unpin_btn);
+                self.container.append(&row_wrap);
+            } else if place.is_mounted
+                && let Some(device) = place.block_device.clone()
+            {
+                let eject_btn = Button::from_icon_name("media-eject-symbolic");
+                eject_btn.set_tooltip_text(Some("Desmontar USB"));
+                eject_btn.set_valign(Align::Center);
+                eject_btn.add_css_class("nixfile-unpin-btn");
+                let on_unmount = self.on_unmount.clone();
+                eject_btn.connect_clicked(move |_| {
+                    on_unmount(device.clone());
+                });
+
+                let row_wrap = GtkBox::new(Orientation::Horizontal, 2);
+                row_wrap.add_css_class("nixfile-pinned-row");
+                row_wrap.append(&button);
+                row_wrap.append(&eject_btn);
                 self.container.append(&row_wrap);
             } else {
                 self.container.append(&button);
