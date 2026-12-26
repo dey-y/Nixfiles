@@ -28,12 +28,16 @@ fn main() {
         std::process::exit(exit_code.into());
     }
 
-    // Manager mode uses a unique D-Bus application ID so if `nixfile --daemon`
-    // is running in the background, `Win + E` opens a new window in < 25 ms.
+    // The launcher can activate the running manager directly over D-Bus.
     let app = Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
+
+    app.connect_activate(|app| {
+        let home = LaunchConfig::from_args(["nixfile"]);
+        ui::window::build_window(app, &home);
+    });
 
     let hold_guard: Rc<RefCell<Option<gio::ApplicationHoldGuard>>> = Rc::new(RefCell::new(None));
     let hold_slot = hold_guard.clone();
@@ -44,6 +48,15 @@ fn main() {
             let mut guard = hold_slot.borrow_mut();
             if guard.is_none() {
                 *guard = Some(app.hold());
+                // Initialize GTK styles and the renderer without mapping a window.
+                let warmup = gtk4::Window::new();
+                let header = gtk4::HeaderBar::new();
+                header.pack_start(&gtk4::Button::from_icon_name("go-previous-symbolic"));
+                warmup.set_titlebar(Some(&header));
+                warmup.set_child(Some(&gtk4::Label::new(Some("Nixfile"))));
+                gtk4::prelude::WidgetExt::realize(&warmup);
+                warmup.measure(gtk4::Orientation::Horizontal, -1);
+                warmup.destroy();
             }
             return 0;
         }

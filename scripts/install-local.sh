@@ -88,6 +88,12 @@ cat > "$wrapper_tmp" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Win + E can skip launching GTK when the manager already owns its bus name.
+# Explicit paths, picker modes and cold starts still go through the CLI.
+if [[ \$# -eq 0 ]] && command -v busctl >/dev/null 2>&1 && busctl --user --auto-start=no call dev.dey.Nixfile /dev/dey/Nixfile org.freedesktop.Application Activate 'a{sv}' 0 >/dev/null 2>&1; then
+    exit 0
+fi
+
 if [[ -n $gst_plugin_system_path_q ]]; then
     export GST_PLUGIN_SYSTEM_PATH_1_0=$gst_plugin_system_path_q
 fi
