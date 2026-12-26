@@ -2,6 +2,8 @@
 
 Gestor de archivos y selector del sistema **2-en-1** escrito en **Rust + GTK4 + CSS**, diseñado para **NixOS + Hyprland + Caelestia**.
 
+> **Nota sobre el desarrollo:** Este proyecto fue **desarrollado íntegramente con inteligencia artificial**, dirigido, probado e iterado por mí en vivo mediante agentes de IA (`agy` y `codex` coordinados en [Relay](https://github.com/dey-y/Relay)).
+
 ---
 
 ## ¿Por qué existe este proyecto?
