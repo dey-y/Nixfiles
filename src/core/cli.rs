@@ -31,6 +31,7 @@ pub struct LaunchConfig {
     pub mode: AppMode,
     pub start_dir: PathBuf,
     pub out_file: Option<PathBuf>,
+    pub daemon: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -66,6 +67,10 @@ struct RawCli {
     /// Directorio inicial explícito (útil desde el portal)
     #[arg(long, value_name = "DIR")]
     start_dir: Option<PathBuf>,
+
+    /// Ejecutar en segundo plano para apertura instantánea (< 25 ms)
+    #[arg(long, conflicts_with_all = ["pick_file", "pick_files", "pick_dir", "save"])]
+    daemon: bool,
 }
 
 impl LaunchConfig {
@@ -98,7 +103,34 @@ impl LaunchConfig {
             mode,
             start_dir,
             out_file: raw.out,
+            daemon: raw.daemon,
         }
+    }
+
+    pub fn try_from_args<I, T>(iter: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let raw = RawCli::try_parse_from(iter)?;
+        let mode = if raw.pick_file {
+            AppMode::PickFile
+        } else if raw.pick_files {
+            AppMode::PickFiles
+        } else if raw.pick_dir {
+            AppMode::PickDir
+        } else if let Some(suggested_name) = raw.save {
+            AppMode::Save { suggested_name }
+        } else {
+            AppMode::Manager
+        };
+        let start_dir = resolve_start_dir(raw.start_dir.or(raw.path));
+        Ok(Self {
+            mode,
+            start_dir,
+            out_file: raw.out,
+            daemon: raw.daemon,
+        })
     }
 }
 
@@ -160,5 +192,12 @@ mod tests {
                 suggested_name: "informe.pdf".to_string()
             }
         );
+    }
+
+    #[test]
+    fn parses_daemon_mode() {
+        let daemon = LaunchConfig::from_args(["nixfile", "--daemon"]);
+        assert_eq!(daemon.mode, AppMode::Manager);
+        assert!(daemon.daemon);
     }
 }

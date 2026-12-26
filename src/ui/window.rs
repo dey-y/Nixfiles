@@ -1,13 +1,17 @@
+use crate::core::archive::{is_supported_archive, resolve_archive_path};
 use crate::core::cli::{AppMode, LaunchConfig};
 use crate::core::fs_ops::{
     FileEntry, FsRequest, FsResponse, FsWorker, SortField, SortOrder, TransferMode, filter_entries,
     parse_uri_list, paths_to_uri_list, sort_entries, write_picker_output,
 };
 use crate::core::icons::icon_theme_for_mode;
-use crate::core::places::{MountWatcher, PlaceKind, pin_folder, unpin_folder};
+use crate::core::places::{MountWatcher, Place, PlaceKind, pin_folder, unpin_folder};
 use crate::core::preview::{PreviewRequest, PreviewResponse, PreviewWorker, is_image_path};
 use crate::core::tabs::{PaneId, WorkspaceTabs, tab_title_for_path};
 use crate::core::theme::{ThemeWatcher, load_combined_css, load_palette};
+use crate::core::undo::UndoStack;
+use crate::ui::batch_rename_dialog::BatchRenameDialog;
+use crate::ui::command_palette::{CommandPalette, PaletteEntry};
 use crate::ui::file_view::{FileAction, FileView, GridDensity, ViewMode};
 use crate::ui::image_viewer::ImageViewer;
 use crate::ui::media::MediaManager;
@@ -95,6 +99,8 @@ struct WindowController {
     right_preview_slot: GtkBox,
     bottom_preview_slot: GtkBox,
     image_viewer: Rc<ImageViewer>,
+    command_palette: Rc<CommandPalette>,
+    batch_rename_dialog: Rc<BatchRenameDialog>,
     picker_bar: Option<Rc<PickerBar>>,
     toolbar: ActionToolbar,
     back_btn: Button,
@@ -128,6 +134,8 @@ struct WindowController {
     inspector_pinned_off: Cell<bool>,
     filter_query: RefCell<String>,
     clipboard: RefCell<Option<(TransferMode, Vec<PathBuf>)>>,
+    undo_stack: RefCell<UndoStack>,
+    known_places: RefCell<Vec<Place>>,
     pinned_paths: RefCell<HashSet<PathBuf>>,
     prompt_mode: RefCell<Option<InlinePromptMode>>,
 }
@@ -576,6 +584,22 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
         }
     });
 
+    let slot_palette = controller_slot.clone();
+    let command_palette = CommandPalette::new(move |id| {
+        if let Some(ctrl) = slot_palette.borrow().as_ref() {
+            ctrl.execute_palette_command(&id);
+        }
+    });
+
+    let slot_batch = controller_slot.clone();
+    let batch_rename_dialog = BatchRenameDialog::new(move |pairs| {
+        if let Some(ctrl) = slot_batch.borrow().as_ref()
+            && let Err(err) = ctrl.worker.send(FsRequest::BatchRename { pairs })
+        {
+            ctrl.set_status_message(&err, true);
+        }
+    });
+
     let picker_bar = if config.mode.is_picker() {
         let slot_confirm = controller_slot.clone();
         let slot_cancel = controller_slot.clone();
@@ -654,6 +678,8 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     let overlay = Overlay::new();
     overlay.set_child(Some(&base_root));
     overlay.add_overlay(image_viewer.widget());
+    overlay.add_overlay(command_palette.widget());
+    overlay.add_overlay(batch_rename_dialog.widget());
     window.set_child(Some(&overlay));
 
     let controller = Rc::new(WindowController {
@@ -672,6 +698,8 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
         right_preview_slot,
         bottom_preview_slot,
         image_viewer,
+        command_palette,
+        batch_rename_dialog,
         picker_bar,
         toolbar: ActionToolbar {
             copy_btn: copy_btn.clone(),
@@ -716,6 +744,8 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
         inspector_pinned_off: Cell::new(false),
         filter_query: RefCell::new(String::new()),
         clipboard: RefCell::new(None),
+        undo_stack: RefCell::new(UndoStack::default()),
+        known_places: RefCell::new(Vec::new()),
         pinned_paths: RefCell::new(HashSet::new()),
         prompt_mode: RefCell::new(None),
     });
@@ -737,11 +767,15 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     let closed = Rc::new(Cell::new(false));
     let closed_flag = closed.clone();
     let ctrl_close = controller.clone();
+    let css_provider_close = css_provider.clone();
     window.connect_close_request(move |_| {
         closed_flag.set(true);
         WAKE_HANDLERS.with(|handlers| {
             handlers.borrow_mut().remove(&window_id);
         });
+        if let Some(display) = gdk::Display::default() {
+            gtk4::style_context_remove_provider_for_display(&display, &css_provider_close);
+        }
         ctrl_close.preview_panel.stop_media();
         ctrl_close.primary_pane.file_view.unparent_popover();
         ctrl_close.secondary_pane.file_view.unparent_popover();
@@ -1109,6 +1143,26 @@ fn wire_shortcuts(ctrl: &Rc<WindowController>) {
             }
         }
 
+        if c.batch_rename_dialog.is_open() {
+            if key == gdk::Key::Escape {
+                c.batch_rename_dialog.close();
+                c.active_file_view().focus_view();
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
+        if c.command_palette.is_open() {
+            if key == gdk::Key::Escape {
+                c.command_palette.close();
+                c.active_file_view().focus_view();
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
+        if has_ctrl && !has_shift && matches!(key, gdk::Key::k | gdk::Key::K) {
+            c.open_command_palette();
+            return glib::Propagation::Stop;
+        }
         if key == gdk::Key::F3 && !has_ctrl && !has_alt {
             c.split_btn.set_active(!c.split_btn.is_active());
             return glib::Propagation::Stop;
@@ -1257,6 +1311,10 @@ fn wire_shortcuts(ctrl: &Rc<WindowController>) {
         }
         if has_ctrl && !has_shift && matches!(key, gdk::Key::v | gdk::Key::V) {
             c.dispatch_action(FileAction::Paste);
+            return glib::Propagation::Stop;
+        }
+        if has_ctrl && !has_shift && matches!(key, gdk::Key::z | gdk::Key::Z) {
+            c.undo_last_action();
             return glib::Propagation::Stop;
         }
         if has_ctrl && !has_shift && matches!(key, gdk::Key::a | gdk::Key::A) {
@@ -1624,8 +1682,12 @@ impl WindowController {
         let fallback = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let (primary_missing, secondary_missing) = {
             let ws = self.workspace.borrow();
-            let p_missing = !ws.pane(PaneId::Primary).active_tab().dir.exists();
-            let s_missing = ws.is_split() && !ws.pane(PaneId::Secondary).active_tab().dir.exists();
+            let p_dir = &ws.pane(PaneId::Primary).active_tab().dir;
+            let p_missing = !p_dir.exists() && resolve_archive_path(p_dir).is_none();
+            let s_missing = ws.is_split() && {
+                let s_dir = &ws.pane(PaneId::Secondary).active_tab().dir;
+                !s_dir.exists() && resolve_archive_path(s_dir).is_none()
+            };
             (p_missing, s_missing)
         };
 
@@ -2081,7 +2143,7 @@ impl WindowController {
         self.toolbar.copy_btn.set_sensitive(has_sel);
         self.toolbar.cut_btn.set_sensitive(has_sel);
         self.toolbar.trash_btn.set_sensitive(has_sel);
-        self.toolbar.rename_btn.set_sensitive(selected.len() == 1);
+        self.toolbar.rename_btn.set_sensitive(has_sel);
         self.toolbar.paste_btn.set_sensitive(self.can_paste());
     }
 
@@ -2112,7 +2174,14 @@ impl WindowController {
 
         match &self.config.mode {
             AppMode::Manager => {
-                if is_image_path(&entry.path) {
+                if is_supported_archive(&entry.path) && entry.path.is_file() {
+                    self.navigate_to(entry.path, true);
+                } else if resolve_archive_path(&entry.path).is_some() {
+                    self.set_status_message(
+                        "Archivo dentro de comprimido — usa Ctrl+K → Extraer archivo o clic derecho en el comprimido",
+                        false,
+                    );
+                } else if is_image_path(&entry.path) {
                     self.open_image_viewer(&entry);
                 } else if let Err(err) =
                     self.worker.send(FsRequest::OpenExternal { path: entry.path })
@@ -2167,6 +2236,25 @@ impl WindowController {
                     self.open_new_tab(pane, entry.path);
                 }
             }
+            FileAction::ExtractArchive => {
+                let archive = self
+                    .active_file_view()
+                    .selected_entries()
+                    .into_iter()
+                    .next()
+                    .map(|e| e.path)
+                    .filter(|p| is_supported_archive(p) && p.is_file())
+                    .or_else(|| resolve_archive_path(&self.active_dir()).map(|(a, _)| a));
+                if let Some(archive) = archive {
+                    self.set_status_message(
+                        &format!("Extrayendo {}...", archive.display()),
+                        false,
+                    );
+                    if let Err(err) = self.worker.send(FsRequest::ExtractArchive { archive }) {
+                        self.set_status_message(&err, true);
+                    }
+                }
+            }
             FileAction::Copy => self.stage_clipboard(TransferMode::Copy),
             FileAction::Cut => self.stage_clipboard(TransferMode::Move),
             FileAction::Paste => self.paste_from_clipboard(),
@@ -2174,6 +2262,9 @@ impl WindowController {
                 let selected = self.active_file_view().selected_entries();
                 if selected.len() == 1 {
                     self.open_inline_prompt(InlinePromptMode::Rename(selected[0].path.clone()));
+                } else if selected.len() > 1 {
+                    let paths = selected.into_iter().map(|e| e.path).collect();
+                    self.batch_rename_dialog.open(paths);
                 }
             }
             FileAction::NewFolder => {
@@ -2255,6 +2346,145 @@ impl WindowController {
                     self.set_status_message("Carpeta actualizada", false);
                 }
             }
+        }
+    }
+
+    fn undo_last_action(&self) {
+        let Some(action) = self.undo_stack.borrow_mut().pop() else {
+            self.set_status_message("Nada que deshacer", false);
+            return;
+        };
+        self.set_status_message(&action.description(), false);
+        if let Err(err) = self.worker.send(FsRequest::Undo { action }) {
+            self.set_status_message(&err, true);
+        }
+    }
+
+    fn open_command_palette(&self) {
+        if self.command_palette.is_open() {
+            self.command_palette.close();
+            self.active_file_view().focus_view();
+            return;
+        }
+
+        let mut entries = vec![
+            PaletteEntry {
+                id: "cmd:split".to_string(),
+                title: "Alternar vista dividida (Dual-Pane)".to_string(),
+                subtitle: "Acción".to_string(),
+                shortcut: "F3".to_string(),
+            },
+            PaletteEntry {
+                id: "cmd:new_tab".to_string(),
+                title: "Nueva pestaña en esta carpeta".to_string(),
+                subtitle: "Acción".to_string(),
+                shortcut: "Ctrl+T".to_string(),
+            },
+            PaletteEntry {
+                id: "cmd:terminal".to_string(),
+                title: "Alternar terminal embebida".to_string(),
+                subtitle: "Acción".to_string(),
+                shortcut: "F4".to_string(),
+            },
+            PaletteEntry {
+                id: "cmd:undo".to_string(),
+                title: "Deshacer última operación".to_string(),
+                subtitle: "Acción".to_string(),
+                shortcut: "Ctrl+Z".to_string(),
+            },
+            PaletteEntry {
+                id: "cmd:new_folder".to_string(),
+                title: "Crear nueva carpeta".to_string(),
+                subtitle: "Acción".to_string(),
+                shortcut: "Ctrl+Shift+N".to_string(),
+            },
+            PaletteEntry {
+                id: "cmd:rename".to_string(),
+                title: "Renombrar / Renombrado masivo".to_string(),
+                subtitle: "Acción".to_string(),
+                shortcut: "F2".to_string(),
+            },
+            PaletteEntry {
+                id: "cmd:global_search".to_string(),
+                title: "Búsqueda global en todo ~".to_string(),
+                subtitle: "Acción".to_string(),
+                shortcut: "Ctrl+Shift+F".to_string(),
+            },
+            PaletteEntry {
+                id: "cmd:hidden".to_string(),
+                title: "Mostrar u ocultar archivos ocultos".to_string(),
+                subtitle: "Acción".to_string(),
+                shortcut: "Ctrl+H".to_string(),
+            },
+            PaletteEntry {
+                id: "cmd:inspector".to_string(),
+                title: "Alternar panel Inspector / Vista previa".to_string(),
+                subtitle: "Acción".to_string(),
+                shortcut: "Ctrl+I".to_string(),
+            },
+            PaletteEntry {
+                id: "cmd:refresh".to_string(),
+                title: "Recargar carpeta y discos".to_string(),
+                subtitle: "Acción".to_string(),
+                shortcut: "Ctrl+R".to_string(),
+            },
+        ];
+
+        if resolve_archive_path(&self.active_dir()).is_some()
+            || self
+                .active_file_view()
+                .selected_entries()
+                .first()
+                .is_some_and(|e| is_supported_archive(&e.path))
+        {
+            entries.insert(
+                0,
+                PaletteEntry {
+                    id: "cmd:extract".to_string(),
+                    title: "Extraer archivo comprimido aquí".to_string(),
+                    subtitle: "Comprimido".to_string(),
+                    shortcut: String::new(),
+                },
+            );
+        }
+
+        for place in self.known_places.borrow().iter() {
+            if place.is_mounted {
+                entries.push(PaletteEntry {
+                    id: format!("go:{}", place.path.display()),
+                    title: format!("Ir a {}", place.label),
+                    subtitle: place.path.display().to_string(),
+                    shortcut: String::new(),
+                });
+            }
+        }
+
+        self.command_palette.open(entries);
+    }
+
+    fn execute_palette_command(self: &Rc<Self>, id: &str) {
+        if let Some(raw_path) = id.strip_prefix("go:") {
+            self.navigate_to(PathBuf::from(raw_path), true);
+            self.active_file_view().focus_view();
+            return;
+        }
+        match id {
+            "cmd:split" => self.split_btn.set_active(!self.split_btn.is_active()),
+            "cmd:new_tab" => {
+                let pane = self.active_pane_id();
+                let dir = self.active_dir();
+                self.open_new_tab(pane, dir);
+            }
+            "cmd:terminal" => self.dispatch_action(FileAction::OpenTerminal),
+            "cmd:undo" => self.undo_last_action(),
+            "cmd:new_folder" => self.dispatch_action(FileAction::NewFolder),
+            "cmd:rename" => self.dispatch_action(FileAction::Rename),
+            "cmd:global_search" => self.open_global_search(),
+            "cmd:hidden" => self.dispatch_action(FileAction::ToggleHidden),
+            "cmd:inspector" => self.inspector_btn.set_active(!self.inspector_btn.is_active()),
+            "cmd:refresh" => self.dispatch_action(FileAction::Refresh),
+            "cmd:extract" => self.dispatch_action(FileAction::ExtractArchive),
+            _ => {}
         }
     }
 
@@ -2493,6 +2723,7 @@ impl WindowController {
                         .filter(|place| place.kind == PlaceKind::Pinned)
                         .map(|place| place.path.clone())
                         .collect();
+                    *self.known_places.borrow_mut() = places.clone();
                     *self.pinned_paths.borrow_mut() = pinned.clone();
                     self.primary_pane.file_view.set_pinned_paths(pinned.clone());
                     self.secondary_pane.file_view.set_pinned_paths(pinned);
@@ -2519,7 +2750,11 @@ impl WindowController {
                 FsResponse::OpFinished {
                     refresh_dir,
                     result,
+                    undo,
                 } => {
+                    if let Some(action) = undo {
+                        self.undo_stack.borrow_mut().push(action);
+                    }
                     match result {
                         Ok(msg) => self.set_status_message(&msg, false),
                         Err(err) => self.set_status_message(&err, true),

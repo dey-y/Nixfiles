@@ -11,7 +11,10 @@ use vte4::prelude::*;
 
 pub struct TerminalPanel {
     root: GtkBox,
-    terminal: vte4::Terminal,
+    term_body: GtkBox,
+    terminal: RefCell<Option<vte4::Terminal>>,
+    palette: RefCell<ThemePalette>,
+    on_closed: Rc<dyn Fn()>,
     spawned: Cell<bool>,
     current_dir: RefCell<PathBuf>,
     last_cd_dir: RefCell<Option<PathBuf>>,
@@ -24,7 +27,7 @@ impl TerminalPanel {
         on_open_external: impl Fn(PathBuf) + 'static,
         on_closed: impl Fn() + 'static,
     ) -> Rc<Self> {
-        let on_closed = Rc::new(on_closed);
+        let on_closed: Rc<dyn Fn()> = Rc::new(on_closed);
 
         let title = Label::new(Some("Terminal"));
         title.set_halign(Align::Start);
@@ -50,22 +53,10 @@ impl TerminalPanel {
         header.append(&external_btn);
         header.append(&close_btn);
 
-        let terminal = vte4::Terminal::new();
-        terminal.set_hexpand(true);
-        terminal.set_vexpand(true);
-        terminal.set_size(46, 20);
-        terminal.set_scrollback_lines(4000);
-        terminal.set_audible_bell(false);
-        terminal.set_cursor_shape(vte4::CursorShape::Ibeam);
-        terminal.set_cursor_blink_mode(vte4::CursorBlinkMode::On);
-        let font = pango::FontDescription::from_string("JetBrainsMono Nerd Font 9");
-        terminal.set_font(Some(&font));
-
         let term_body = GtkBox::new(Orientation::Vertical, 0);
         term_body.set_hexpand(true);
         term_body.set_vexpand(true);
         term_body.add_css_class("nixfile-terminal-body");
-        term_body.append(&terminal);
 
         // Non-propagating ScrolledWindow prevents VTE's 80-column natural width from expanding the pane.
         let term_frame = ScrolledWindow::builder()
@@ -89,18 +80,22 @@ impl TerminalPanel {
 
         let panel = Rc::new(Self {
             root,
-            terminal,
+            term_body,
+            terminal: RefCell::new(None),
+            palette: RefCell::new(palette.clone()),
+            on_closed: on_closed.clone(),
             spawned: Cell::new(false),
             current_dir: RefCell::new(initial_dir),
             last_cd_dir: RefCell::new(None),
         });
-        panel.apply_palette(palette);
 
         let p_sync = panel.clone();
         sync_btn.connect_clicked(move |_| {
             let dir = p_sync.current_dir.borrow().clone();
             p_sync.cd_to(&dir);
-            p_sync.terminal.grab_focus();
+            if let Some(term) = p_sync.terminal.borrow().as_ref() {
+                term.grab_focus();
+            }
         });
 
         let p_ext = panel.clone();
@@ -110,21 +105,46 @@ impl TerminalPanel {
         });
 
         let p_close = panel.clone();
-        let cb_close = on_closed.clone();
+        let cb_close = on_closed;
         close_btn.connect_clicked(move |_| {
             p_close.set_open(false);
             cb_close();
         });
 
-        let p_exit = panel.clone();
-        panel.terminal.connect_child_exited(move |_, _| {
+        panel
+    }
+
+    fn ensure_terminal(self: &Rc<Self>) -> vte4::Terminal {
+        if let Some(existing) = self.terminal.borrow().as_ref() {
+            return existing.clone();
+        }
+
+        let terminal = vte4::Terminal::new();
+        terminal.set_hexpand(true);
+        terminal.set_vexpand(true);
+        terminal.set_size(46, 20);
+        terminal.set_scrollback_lines(4000);
+        terminal.set_audible_bell(false);
+        terminal.set_cursor_shape(vte4::CursorShape::Ibeam);
+        terminal.set_cursor_blink_mode(vte4::CursorBlinkMode::On);
+        let font = pango::FontDescription::from_string("JetBrainsMono Nerd Font 9");
+        terminal.set_font(Some(&font));
+
+        let palette = self.palette.borrow().clone();
+        apply_palette_to_terminal(&terminal, &palette);
+
+        let p_exit = self.clone();
+        let on_closed = self.on_closed.clone();
+        terminal.connect_child_exited(move |_, _| {
             p_exit.spawned.set(false);
             *p_exit.last_cd_dir.borrow_mut() = None;
             p_exit.root.set_visible(false);
             on_closed();
         });
 
-        panel
+        self.term_body.append(&terminal);
+        *self.terminal.borrow_mut() = Some(terminal.clone());
+        terminal
     }
 
     pub fn widget(&self) -> &GtkBox {
@@ -139,17 +159,18 @@ impl TerminalPanel {
         *self.current_dir.borrow_mut() = dir.to_path_buf();
     }
 
-    pub fn set_open(&self, open: bool) {
+    pub fn set_open(self: &Rc<Self>, open: bool) {
         self.root.set_visible(open);
         if open {
+            let terminal = self.ensure_terminal();
             if !self.spawned.get() {
-                self.spawn_shell();
+                self.spawn_shell(&terminal);
             }
-            self.terminal.grab_focus();
+            terminal.grab_focus();
         }
     }
 
-    pub fn open_in(&self, dir: &Path) {
+    pub fn open_in(self: &Rc<Self>, dir: &Path) {
         self.set_current_dir(dir);
         let was_spawned = self.spawned.get();
         self.set_open(true);
@@ -159,22 +180,20 @@ impl TerminalPanel {
     }
 
     pub fn focus_terminal(&self) -> bool {
-        self.terminal.has_focus()
+        self.terminal
+            .borrow()
+            .as_ref()
+            .is_some_and(|t| t.has_focus())
     }
 
     pub fn apply_palette(&self, palette: &ThemePalette) {
-        let fg = gdk::RGBA::parse(&palette.text).ok();
-        // Transparent VTE canvas so only .nixfile-terminal-panel paints the glass tint.
-        let bg = gdk::RGBA::new(0.0, 0.0, 0.0, 0.0);
-        let ansi = build_ansi_palette(palette);
-        let ansi_refs: Vec<&gdk::RGBA> = ansi.iter().collect();
-        self.terminal.set_colors(fg.as_ref(), Some(&bg), &ansi_refs);
-        if let Ok(cursor) = gdk::RGBA::parse(&palette.primary) {
-            self.terminal.set_color_cursor(Some(&cursor));
+        *self.palette.borrow_mut() = palette.clone();
+        if let Some(terminal) = self.terminal.borrow().as_ref() {
+            apply_palette_to_terminal(terminal, palette);
         }
     }
 
-    fn spawn_shell(&self) {
+    fn spawn_shell(&self, terminal: &vte4::Terminal) {
         let shell = resolve_user_shell();
         let cwd = self.current_dir.borrow().clone();
         let cwd_str = cwd.to_string_lossy().into_owned();
@@ -183,7 +202,7 @@ impl TerminalPanel {
 
         self.spawned.set(true);
         *self.last_cd_dir.borrow_mut() = Some(cwd);
-        self.terminal.spawn_async(
+        terminal.spawn_async(
             vte4::PtyFlags::DEFAULT,
             Some(&cwd_str),
             &[shell.as_str()],
@@ -201,7 +220,21 @@ impl TerminalPanel {
         let raw = dir.to_string_lossy();
         let escaped = raw.replace('\'', "'\\''");
         let cmd = format!("cd '{escaped}'\n");
-        self.terminal.feed_child(cmd.as_bytes());
+        if let Some(terminal) = self.terminal.borrow().as_ref() {
+            terminal.feed_child(cmd.as_bytes());
+        }
+    }
+}
+
+fn apply_palette_to_terminal(terminal: &vte4::Terminal, palette: &ThemePalette) {
+    let fg = gdk::RGBA::parse(&palette.text).ok();
+    // Transparent VTE canvas so only .nixfile-terminal-panel paints the glass tint.
+    let bg = gdk::RGBA::new(0.0, 0.0, 0.0, 0.0);
+    let ansi = build_ansi_palette(palette);
+    let ansi_refs: Vec<&gdk::RGBA> = ansi.iter().collect();
+    terminal.set_colors(fg.as_ref(), Some(&bg), &ansi_refs);
+    if let Ok(cursor) = gdk::RGBA::parse(&palette.primary) {
+        terminal.set_color_cursor(Some(&cursor));
     }
 }
 

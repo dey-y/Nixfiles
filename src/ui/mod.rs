@@ -1,3 +1,5 @@
+pub mod batch_rename_dialog;
+pub mod command_palette;
 pub mod file_view;
 pub mod image_viewer;
 pub mod media;

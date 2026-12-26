@@ -923,3 +923,93 @@ paned.nixfile-split-paned > separator {
 .nixfile-place-btn.is-unmounted:hover {
   opacity: 1.0;
 }
+
+.nixfile-overlay-backdrop {
+  background-color: alpha(#000000, 0.42);
+  padding: 56px 24px 24px 24px;
+}
+
+.nixfile-palette-card {
+  background-color: alpha(@nf_surface, 0.96);
+  border: 1px solid alpha(@nf_border, 0.72);
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: 0 14px 36px alpha(#000000, 0.42);
+}
+
+.nixfile-palette-row {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.nixfile-palette-row:hover {
+  background-color: alpha(@nf_surface_alt, 0.72);
+}
+
+.nixfile-palette-row.is-selected {
+  background-color: alpha(@nf_primary, 0.18);
+  border-color: alpha(@nf_primary, 0.42);
+}
+
+.nixfile-palette-title {
+  color: @nf_text;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.nixfile-palette-sub {
+  color: @nf_muted;
+  font-size: 11px;
+  font-family: "JetBrainsMono Nerd Font", monospace;
+}
+
+.nixfile-palette-empty {
+  color: @nf_muted;
+  padding: 16px;
+}
+
+.nixfile-batch-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: @nf_text;
+}
+
+.nixfile-batch-check {
+  color: @nf_text;
+  font-size: 12px;
+}
+
+.nixfile-batch-preview {
+  background-color: alpha(@nf_bg, 0.42);
+  border: 1px solid alpha(@nf_border, 0.35);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.nixfile-batch-row {
+  padding: 2px 0;
+}
+
+.nixfile-batch-old {
+  color: @nf_muted;
+  font-size: 12px;
+  font-family: "JetBrainsMono Nerd Font", monospace;
+}
+
+.nixfile-batch-new {
+  color: @nf_text;
+  font-size: 12px;
+  font-family: "JetBrainsMono Nerd Font", monospace;
+}
+
+.nixfile-batch-new.is-changed {
+  color: @nf_primary;
+  font-weight: 600;
+}
+
+.nixfile-batch-new.is-error {
+  color: #f38ba8;
+  font-weight: 600;
+}

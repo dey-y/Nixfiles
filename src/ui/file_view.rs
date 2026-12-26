@@ -1,3 +1,4 @@
+use crate::core::archive::is_supported_archive;
 use crate::core::fs_ops::{
     FileEntry, SortField, SortOrder, TransferMode, format_modified, format_size,
 };
@@ -87,6 +88,7 @@ impl GridDensity {
 pub enum FileAction {
     Open,
     OpenInNewTab,
+    ExtractArchive,
     Copy,
     Cut,
     Paste,
@@ -486,6 +488,8 @@ impl FileView {
         let selected = self.selected_entries();
         let selected_len = selected.len();
         let single_dir = selected_len == 1 && selected[0].is_dir;
+        let single_archive =
+            selected_len == 1 && !selected[0].is_dir && is_supported_archive(&selected[0].path);
         for item in self.menu_items.borrow().iter() {
             let enabled = (!item.requires_selection || selected_len > 0)
                 && (!item.single_only || selected_len == 1)
@@ -494,6 +498,18 @@ impl FileView {
             item.button.set_sensitive(enabled);
             if item.action == FileAction::OpenInNewTab {
                 item.button.set_visible(single_dir);
+            }
+            if item.action == FileAction::ExtractArchive {
+                item.button.set_visible(single_archive);
+                item.button.set_sensitive(single_archive);
+            }
+            if item.action == FileAction::Rename {
+                item.button.set_sensitive(selected_len >= 1);
+                item.title_label.set_text(if selected_len > 1 {
+                    "Renombrar en lote..."
+                } else {
+                    "Renombrar"
+                });
             }
             if item.action == FileAction::TogglePin {
                 item.button.set_visible(single_dir);
@@ -997,6 +1013,15 @@ fn build_context_menu(
             req_sel: true,
             single_only: true,
             dir_only: true,
+            req_paste: false,
+        }),
+        Some(MenuSpec {
+            title: "Extraer aquí",
+            shortcut: "",
+            action: FileAction::ExtractArchive,
+            req_sel: true,
+            single_only: true,
+            dir_only: false,
             req_paste: false,
         }),
         None,

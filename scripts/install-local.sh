@@ -44,8 +44,26 @@ if command -v nix >/dev/null 2>&1; then
     mapfile -t runtime_values <<< "$runtime_env"
     gst_plugin_system_path="${runtime_values[0]:-}"
     gdk_pixbuf_module_file="${runtime_values[1]:-}"
-    xdg_data_dirs="${runtime_values[2]:-}"
+    raw_xdg_data_dirs="${runtime_values[2]:-}"
     ffmpegthumbnailer_bin="${runtime_values[3]:-}"
+
+    # Keep only essential runtime XDG_DATA_DIRS (icon theme + GTK4/GSettings
+    # schemas), deduplicated, so GTK4 doesn't stat ~80 dev paths on cold start.
+    declare -A seen_xdg=()
+    filtered_xdg=()
+    IFS=':' read -r -a xdg_parts <<< "$raw_xdg_data_dirs"
+    for dir in "${xdg_parts[@]}"; do
+        [[ -n "$dir" && -z "${seen_xdg[$dir]:-}" ]] || continue
+        case "$dir" in
+            *Whitesur-icon-theme*|*gsettings-schemas*|*gtk4-*/share)
+                seen_xdg["$dir"]=1
+                filtered_xdg+=("$dir")
+                ;;
+        esac
+    done
+    if [[ ${#filtered_xdg[@]} -gt 0 ]]; then
+        xdg_data_dirs="$(IFS=:; echo "${filtered_xdg[*]}")"
+    fi
 fi
 
 printf -v gst_plugin_system_path_q '%q' "$gst_plugin_system_path"
@@ -77,7 +95,7 @@ if [[ -n $gdk_pixbuf_module_file_q ]]; then
     export GDK_PIXBUF_MODULE_FILE=$gdk_pixbuf_module_file_q
 fi
 if [[ -n $xdg_data_dirs_q ]]; then
-    export XDG_DATA_DIRS=$xdg_data_dirs_q
+    export XDG_DATA_DIRS="$xdg_data_dirs_q:\${XDG_DATA_DIRS:-/run/current-system/sw/share}"
 fi
 if [[ -n $ffmpegthumbnailer_bin_q && -x $ffmpegthumbnailer_bin_q ]]; then
     export PATH="$(dirname $ffmpegthumbnailer_bin_q):\$PATH"
@@ -119,6 +137,34 @@ if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$applications_dir" >/dev/null 2>&1 || true
 fi
 
+systemd_user_dir="$user_home/.config/systemd/user"
+mkdir -p -- "$systemd_user_dir"
+service_tmp="$systemd_user_dir/.nixfile-daemon.service.$$.tmp"
+cat > "$service_tmp" <<EOF
+[Unit]
+Description=Nixfile background daemon (instant window launch)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=$bin_dir/nixfile --daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
+EOF
+chmod 0644 "$service_tmp"
+mv -f -- "$service_tmp" "$systemd_user_dir/nixfile-daemon.service"
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    systemctl --user enable --now nixfile-daemon.service >/dev/null 2>&1 || true
+    systemctl --user restart nixfile-daemon.service >/dev/null 2>&1 || true
+fi
+
 echo "Nixfile instalado en $bin_dir/nixfile"
 echo "Entrada desktop instalada en $applications_dir/nixfile.desktop"
 echo "Iconos instalados en $icons_base_dir/*/apps/nixfile.png"
+echo "Servicio daemon activo: nixfile-daemon.service"

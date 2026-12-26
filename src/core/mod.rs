@@ -1,3 +1,5 @@
+pub mod archive;
+pub mod batch_rename;
 pub mod cli;
 pub mod fs_ops;
 pub mod icons;
@@ -5,3 +7,4 @@ pub mod places;
 pub mod preview;
 pub mod tabs;
 pub mod theme;
+pub mod undo;

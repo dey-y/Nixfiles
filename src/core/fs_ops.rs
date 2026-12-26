@@ -1,4 +1,7 @@
+use crate::core::archive::{extract_archive_to_folder, list_archive_directory, resolve_archive_path};
+use crate::core::batch_rename::execute_batch_rename;
 use crate::core::places::{Place, list_places, mount_block_device, unmount_block_device};
+use crate::core::undo::{UndoAction, execute_undo};
 use std::cmp::Ordering;
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
@@ -66,6 +69,15 @@ pub enum FsRequest {
         from: PathBuf,
         new_name: String,
     },
+    BatchRename {
+        pairs: Vec<(PathBuf, PathBuf)>,
+    },
+    Undo {
+        action: UndoAction,
+    },
+    ExtractArchive {
+        archive: PathBuf,
+    },
     CreateDir {
         parent: PathBuf,
         name: String,
@@ -113,6 +125,7 @@ pub enum FsResponse {
     OpFinished {
         refresh_dir: Option<PathBuf>,
         result: Result<String, String>,
+        undo: Option<UndoAction>,
     },
 }
 
@@ -211,6 +224,10 @@ fn list_directory_impl(
     sort_field: SortField,
     sort_order: SortOrder,
 ) -> Result<Vec<FileEntry>, String> {
+    if let Some((archive, inner_dir)) = resolve_archive_path(dir) {
+        return list_archive_directory(&archive, &inner_dir, show_hidden, sort_field, sort_order);
+    }
+
     let read_dir = fs::read_dir(dir)
         .map_err(|error| format!("No se pudo abrir {}: {error}", dir.display()))?;
 
@@ -342,20 +359,80 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
             dest_dir,
             mode,
         } => {
-            let result = transfer_paths(&sources, &dest_dir, mode)
-                .map(|targets| format!("{} elemento(s) transferido(s)", targets.len()));
+            let (result, undo) = match transfer_paths(&sources, &dest_dir, mode) {
+                Ok(targets) => {
+                    let msg = format!("{} elemento(s) transferido(s)", targets.len());
+                    let undo_action = match mode {
+                        TransferMode::Copy => Some(UndoAction::Copy { created: targets }),
+                        TransferMode::Move => Some(UndoAction::Move {
+                            pairs: sources.into_iter().zip(targets).collect(),
+                        }),
+                    };
+                    (Ok(msg), undo_action)
+                }
+                Err(err) => (Err(err), None),
+            };
             WorkerOutcome::Response(FsResponse::OpFinished {
                 refresh_dir: Some(dest_dir),
                 result,
+                undo,
             })
         }
         FsRequest::Rename { from, new_name } => {
             let refresh_dir = from.parent().map(Path::to_path_buf);
-            let result =
-                rename_path(&from, &new_name).map(|to| format!("Renombrado a {}", to.display()));
+            let (result, undo) = match rename_path(&from, &new_name) {
+                Ok(to) => {
+                    let msg = format!("Renombrado a {}", to.display());
+                    (Ok(msg), Some(UndoAction::Rename { from, to }))
+                }
+                Err(err) => (Err(err), None),
+            };
             WorkerOutcome::Response(FsResponse::OpFinished {
                 refresh_dir,
                 result,
+                undo,
+            })
+        }
+        FsRequest::BatchRename { pairs } => {
+            let refresh_dir = pairs
+                .first()
+                .and_then(|(from, _)| from.parent())
+                .map(Path::to_path_buf);
+            let (result, undo) = match execute_batch_rename(&pairs) {
+                Ok(moved) => {
+                    let count = moved.len();
+                    let undo_action = if count > 0 {
+                        Some(UndoAction::BatchRename { pairs: moved })
+                    } else {
+                        None
+                    };
+                    (Ok(format!("{count} elemento(s) renombrados")), undo_action)
+                }
+                Err(err) => (Err(err), None),
+            };
+            WorkerOutcome::Response(FsResponse::OpFinished {
+                refresh_dir,
+                result,
+                undo,
+            })
+        }
+        FsRequest::Undo { action } => {
+            let refresh_dir = action.refresh_dir();
+            let result = execute_undo(&action);
+            WorkerOutcome::Response(FsResponse::OpFinished {
+                refresh_dir,
+                result,
+                undo: None,
+            })
+        }
+        FsRequest::ExtractArchive { archive } => {
+            let refresh_dir = archive.parent().map(Path::to_path_buf);
+            let result = extract_archive_to_folder(&archive)
+                .map(|dest| format!("Extraído en {}", dest.display()));
+            WorkerOutcome::Response(FsResponse::OpFinished {
+                refresh_dir,
+                result,
+                undo: None,
             })
         }
         FsRequest::CreateDir { parent, name } => {
@@ -364,6 +441,7 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
             WorkerOutcome::Response(FsResponse::OpFinished {
                 refresh_dir: Some(parent),
                 result,
+                undo: None,
             })
         }
         FsRequest::Trash { paths } => {
@@ -376,6 +454,7 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
             WorkerOutcome::Response(FsResponse::OpFinished {
                 refresh_dir,
                 result,
+                undo: None,
             })
         }
         FsRequest::OpenExternal { path } => {
@@ -383,6 +462,7 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
             WorkerOutcome::Response(FsResponse::OpFinished {
                 refresh_dir: None,
                 result,
+                undo: None,
             })
         }
         FsRequest::OpenTerminal { dir } => {
@@ -391,6 +471,7 @@ fn handle_request(request: FsRequest, request_rx: &Receiver<FsRequest>) -> Worke
             WorkerOutcome::Response(FsResponse::OpFinished {
                 refresh_dir: None,
                 result,
+                undo: None,
             })
         }
         FsRequest::ListPlaces => WorkerOutcome::Response(FsResponse::PlacesListed {
