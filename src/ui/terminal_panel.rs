@@ -75,6 +75,7 @@ impl TerminalPanel {
         root.set_vexpand(true);
         root.set_visible(false);
         root.add_css_class("nixfile-terminal-panel");
+        root.set_overflow(gtk4::Overflow::Hidden);
         root.append(&header);
         root.append(&term_frame);
 

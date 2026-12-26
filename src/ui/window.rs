@@ -767,6 +767,11 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
         if let Some(update) = theme_watcher.try_recv_latest() {
             css_provider.load_from_string(&update.css);
             let palette = update.palette;
+            if palette.mode.eq_ignore_ascii_case("light") {
+                ctrl_wake.window.add_css_class("nixfile-light");
+            } else {
+                ctrl_wake.window.remove_css_class("nixfile-light");
+            }
             if let Some(settings) = gtk4::Settings::default() {
                 settings.set_gtk_icon_theme_name(Some(update.icon_theme));
             }
@@ -880,6 +885,7 @@ fn build_pane_view(
 
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.add_css_class("nixfile-pane");
+    root.set_overflow(gtk4::Overflow::Hidden);
     root.set_hexpand(true);
     root.set_vexpand(true);
     root.append(&pane_header);

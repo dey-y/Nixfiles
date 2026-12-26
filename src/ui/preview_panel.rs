@@ -251,6 +251,7 @@ impl PreviewPanel {
         root.set_vexpand(true);
         root.set_visible(false);
         root.add_css_class("nixfile-preview-panel");
+        root.set_overflow(gtk4::Overflow::Hidden);
         root.add_css_class("is-right");
         root.append(&header);
         root.append(&body);

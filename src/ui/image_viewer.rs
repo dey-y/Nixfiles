@@ -76,6 +76,7 @@ impl ImageViewer {
         root.set_vexpand(true);
         root.set_visible(false);
         root.add_css_class("nixfile-viewer-backdrop");
+        root.set_overflow(gtk4::Overflow::Hidden);
         root.append(&top_bar);
         root.append(&stage);
 
