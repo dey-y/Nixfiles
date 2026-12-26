@@ -22,15 +22,21 @@ window.nixfile-window.nixfile-light .nixfile-status-bar {
 }
 
 window.nixfile-window.nixfile-light .nixfile-preview-panel {
-  background-color: alpha(mix(@nf_surface, white, 0.90), 0.78);
+  background-color: alpha(mix(@nf_surface, white, 0.88), 0.72);
+  border: none;
 }
 
-window.nixfile-window.nixfile-light .nixfile-split-paned {
+window.nixfile-window.nixfile-light .nixfile-terminal-panel {
+  background-color: alpha(mix(@nf_bg, white, 0.72), 0.36);
+  border: none;
+}
+
+window.nixfile-window.nixfile-light .nixfile-split-paned,
+window.nixfile-window.nixfile-light .nixfile-terminal-panel,
+window.nixfile-window.nixfile-light .nixfile-preview-panel {
   box-shadow: 0 0 0 32px alpha(mix(@nf_surface, white, 0.90), 0.80), inset 0 0 0 1px alpha(@nf_text, 0.14);
 }
 
-window.nixfile-window.nixfile-light .nixfile-terminal-panel,
-window.nixfile-window.nixfile-light .nixfile-preview-panel,
 window.nixfile-window.nixfile-light .nixfile-viewer-backdrop {
   box-shadow: inset 0 0 0 1px alpha(@nf_text, 0.14);
 }
@@ -551,15 +557,19 @@ listview.nixfile-list > row:selected {
   color: #f38ba8;
 }
 
-.nixfile-split-paned {
+.nixfile-split-paned,
+.nixfile-terminal-panel,
+.nixfile-preview-panel {
   border-radius: 16px;
   margin: 0 8px 0 0;
   /* Outer spread fills the corner cutouts with the surrounding chrome color. */
   box-shadow: 0 0 0 32px alpha(@nf_surface, 0.20), inset 0 0 0 1px alpha(@nf_text, 0.22);
 }
 
-.nixfile-terminal-panel,
-.nixfile-preview-panel,
+.nixfile-preview-panel.is-bottom {
+  margin: 8px 8px 0 0;
+}
+
 .nixfile-viewer-backdrop {
   border-radius: 16px;
   /* The foreground contrasts with the panel in both Caelestia modes. */

@@ -597,11 +597,18 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     };
 
     let bottom_preview_slot = GtkBox::new(Orientation::Vertical, 0);
+    bottom_preview_slot.set_overflow(gtk4::Overflow::Hidden);
     bottom_preview_slot.set_hexpand(true);
 
     let right_preview_slot = GtkBox::new(Orientation::Vertical, 0);
+    right_preview_slot.set_overflow(gtk4::Overflow::Hidden);
     right_preview_slot.set_vexpand(true);
     right_preview_slot.append(preview_panel.widget());
+
+    let terminal_slot = GtkBox::new(Orientation::Vertical, 0);
+    terminal_slot.set_overflow(gtk4::Overflow::Hidden);
+    terminal_slot.set_vexpand(true);
+    terminal_slot.append(terminal_panel.widget());
 
     let pane_paned = Paned::new(Orientation::Horizontal);
     pane_paned.add_css_class("nixfile-split-paned");
@@ -615,19 +622,26 @@ pub fn build_window(app: &Application, config: &LaunchConfig) {
     pane_paned.set_shrink_end_child(false);
     pane_paned.set_start_child(Some(&primary_pane.root));
 
+    let viewport_slot = GtkBox::new(Orientation::Vertical, 0);
+    viewport_slot.set_overflow(gtk4::Overflow::Hidden);
+    viewport_slot.set_hexpand(true);
+    viewport_slot.set_vexpand(true);
+    viewport_slot.append(&pane_paned);
+
     let center_column = GtkBox::new(Orientation::Vertical, 0);
     center_column.set_overflow(gtk4::Overflow::Hidden);
     center_column.set_hexpand(true);
     center_column.set_vexpand(true);
-    center_column.append(&pane_paned);
+    center_column.append(&viewport_slot);
     center_column.append(&bottom_preview_slot);
 
     let main_area = GtkBox::new(Orientation::Horizontal, 0);
+    main_area.set_overflow(gtk4::Overflow::Hidden);
     main_area.set_hexpand(true);
     main_area.set_vexpand(true);
     main_area.append(&center_column);
     main_area.append(&right_preview_slot);
-    main_area.append(terminal_panel.widget());
+    main_area.append(&terminal_slot);
 
     let content_box = GtkBox::new(Orientation::Vertical, 0);
     content_box.add_css_class("nixfile-content");
